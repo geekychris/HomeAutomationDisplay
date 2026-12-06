@@ -24,3 +24,6 @@ build-crowpanel_p4_9/
 build-p4/
 sdkconfig.crowpanel_p4_9
 sdkconfig.crowpanel_p4_9.old
+
+# CAD editor lock files
+.~*.lock
