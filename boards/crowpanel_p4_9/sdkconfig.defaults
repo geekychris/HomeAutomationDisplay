@@ -1,0 +1,60 @@
+# 9" Elecrow CrowPanel Advanced ESP32-P4 HMI (1024x600), boards V1.0-V1.2.
+# On top of the top-level sdkconfig.defaults. Built with idf.py, not
+# PlatformIO (scripts/build-firmware.sh crowpanel_p4_9).
+#
+# ESP32-P4NRW32: 32 MB PSRAM in the package, 16 MB flash. Wi-Fi comes from an
+# ESP32-C6 on SDIO running Espressif's esp-hosted slave firmware, which
+# Elecrow flashes at the factory; esp_wifi_remote makes it look like the
+# usual esp_wifi to the rest of the firmware. Settings follow Elecrow's
+# V1.1 demos (github.com/Elecrow-RD, Lesson16), which build with IDF 5.4.
+CONFIG_IDF_TARGET="esp32p4"
+CONFIG_HAD_BOARD_CROWPANEL_P4_9=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=n
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="boards/crowpanel_p4_9/partitions.csv"
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_360=y
+CONFIG_CACHE_L2_CACHE_128KB=y
+CONFIG_CACHE_L2_CACHE_LINE_64B=y
+
+# P4 chips before revision 3 (the V1.x boards).
+CONFIG_ESP32P4_REV_MIN_1=y
+
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_HEX=y
+# 200 MHz: the panel scans out of PSRAM. IDF 5.4 files this speed under
+# experimental features, as Espressif's own P4 examples for 5.4 do.
+CONFIG_IDF_EXPERIMENTAL_FEATURES=y
+CONFIG_SPIRAM_SPEED_200M=y
+CONFIG_SPIRAM_USE_MALLOC=y
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384
+CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=32768
+
+# Wi-Fi through the C6: esp-hosted over SDIO slot 1, 4 bits, 40 MHz.
+# The pins are the V1.1/V1.2 boards'. (V1.0 boards use a 1-bit bus on other
+# pins: D0 14, D1 15 - set those in menuconfig under ESP-Hosted.)
+# C6_EN is on GPIO 32 on every revision (schematic, and Elecrow's V1.0/V1.1 demos).
+CONFIG_ESP_HOSTED_ENABLED=y
+CONFIG_ESP_HOSTED_P4_DEV_BOARD_NONE=y
+CONFIG_ESP_HOSTED_SDIO_HOST_INTERFACE=y
+CONFIG_ESP_HOSTED_IDF_SLAVE_TARGET="esp32c6"
+CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH=y
+CONFIG_ESP_HOSTED_SDIO_SLOT_1=y
+CONFIG_ESP_HOSTED_SDIO_4_BIT_BUS=y
+CONFIG_ESP_HOSTED_SDIO_CLOCK_FREQ_KHZ=40000
+CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_CMD_SLOT_1=19
+CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_CLK_SLOT_1=18
+CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D0_SLOT_1=17
+CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D1_4BIT_BUS_SLOT_1=16
+CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D2_4BIT_BUS_SLOT_1=15
+CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D3_4BIT_BUS_SLOT_1=14
+CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE=32
+CONFIG_ESP_HOSTED_SLAVE_RESET_ON_EVERY_HOST_BOOTUP=y
+CONFIG_ESP_HOSTED_CLI_ENABLED=n
+
+# Bluetooth lives on the C6 too; this firmware does not use it.
+CONFIG_BT_ENABLED=n
+
+# Plenty of RAM here: give LVGL room, and the Wi-Fi stack its defaults back
+# (the top-level file trims them for the 520 KB classic ESP32).
+CONFIG_LV_USE_CLIB_MALLOC=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192

@@ -46,6 +46,18 @@ class Backend:
     async def call_service(self, domain: str, service: str, data: dict) -> None:
         raise NotImplementedError
 
+    async def history(self, entity_id: str, start: float, end: float) -> list[tuple[float, float]]:
+        """Numeric states of an entity between two times (Unix seconds), as
+        (time, value), for graph tiles. Include the state in force at
+        `start` if there is one. Non-numeric states are left out."""
+        return []
+
+    async def forecast(self, entity_id: str) -> list[dict]:
+        """A weather entity's daily forecast, as Home Assistant's
+        weather.get_forecasts returns it (datetime, condition, temperature,
+        templow, ...). Empty if there is none."""
+        return []
+
     # For subclasses: record a state and tell listeners if it changed.
     def _set(self, entity_id: str, state: str, attributes: dict) -> None:
         old = self._states.get(entity_id)

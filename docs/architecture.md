@@ -211,7 +211,7 @@ tile limits so a display is never sent more than it can hold.
       ],
       "scenes": ["s1ea214", "se32550"],
       "last_seen": 1762761600.0,
-      "info": {"name": "home-display-a1b2c3", "fw": "0.5.0", "ip": "192.168.1.57"}
+      "info": {"name": "home-display-a1b2c3", "fw": "0.6.0", "ip": "192.168.1.57"}
     }
   },
   "scenes": {

@@ -17,7 +17,10 @@ def call(entity_id, state, action, value=None, **attrs):
 
 class KindTests(unittest.TestCase):
     def test_every_domain_has_a_kind_the_firmware_knows(self):
-        self.assertEqual(set(E.KIND_BY_DOMAIN.values()), {"light", "switch", "sensor", "climate", "button"})
+        self.assertEqual(set(E.KIND_BY_DOMAIN.values()),
+                         {"light", "switch", "sensor", "climate", "button", "weather", "media"})
+        self.assertEqual({E.OLD_KIND.get(k, k) for k in E.KIND_BY_DOMAIN.values()},
+                         {"light", "switch", "sensor", "climate", "button"})
 
     def test_fan(self):
         t = E.tile_def("fan.f", S("fan.f", "on", {"supported_features": 1}), {})

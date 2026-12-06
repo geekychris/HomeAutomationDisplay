@@ -5,7 +5,7 @@ Everything here works on Home Assistant's own shapes (an entity_id, a state
 string and an attributes dict; a service call is domain, service and data),
 so the mock backend and the Home Assistant backend share it unchanged.
 
-A tile is one card on a display. The firmware draws five kinds:
+A tile is one card on a display. The firmware draws these kinds:
 
     light    on/off and, if `dim`, a 0-100 level slider: lights
              (brightness), fans (speed) and covers (position)
@@ -15,6 +15,16 @@ A tile is one card on a display. The firmware draws five kinds:
              sensors, binary sensors, numbers, selects, people, weather...
     climate  current and target temperature, and the mode
     button   tap to run: scenes, scripts, buttons
+    weather  now and a five-day forecast: weather entities
+    media    now playing, play/pause, skip and volume: media players
+
+and a numeric sensor can instead be drawn as
+
+    graph    its history over the last hours or days, as a line
+    gauge    an arc dial with good / warn / bad bands
+
+(the tile's "view" in the layout). Weather, media, graph and gauge need
+protocol 2 firmware; older displays get a plain sensor tile instead.
 
 Many Home Assistant domains share a kind: the hub decides what the on/off,
 the level and the text mean for each domain, and the display just draws
@@ -26,17 +36,22 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from . import widgets as W
+
 # What the firmware can hold. The hub enforces these so a display is never
 # sent more than it has room for.
 MAX_PAGES = 6
 MAX_TILES_PER_PAGE = 8
 MAX_TILES = 24
+MAX_RICH_TILES = 6      # graph, gauge, weather and media tiles on one display
 MAX_ENTITY_ID = 63      # bytes
 MAX_NAME = 23           # bytes
 MAX_PAGE_NAME = 15      # bytes
 MAX_VAL = 11            # bytes: sensor value
 MAX_UNIT = 7            # bytes
 MAX_TXT = 15            # bytes: the status line
+MAX_TITLE = 47          # bytes: media title
+MAX_ARTIST = 31         # bytes: media artist
 
 KIND_BY_DOMAIN = {
     "light": "light",
@@ -60,7 +75,7 @@ KIND_BY_DOMAIN = {
     "input_datetime": "sensor",
     "person": "sensor",
     "device_tracker": "sensor",
-    "weather": "sensor",
+    "weather": "weather",
     "sun": "sensor",
     "update": "sensor",
     "climate": "climate",
@@ -68,7 +83,15 @@ KIND_BY_DOMAIN = {
     "script": "button",
     "button": "button",
     "input_button": "button",
+    "media_player": "media",
 }
+
+# Domains whose state is a number, so a tile can draw them as a graph or gauge.
+NUMERIC_DOMAINS = {"sensor", "input_number", "number", "counter"}
+# Tiles two columns wide by default (a full row on the 2.8" screen).
+WIDE_BY_DEFAULT = {"climate", "weather", "media", "graph"}
+# What firmware older than protocol 2 gets instead of the newer kinds.
+OLD_KIND = {"weather": "sensor", "media": "sensor", "graph": "sensor", "gauge": "sensor"}
 
 # Icon hints for the tile's corner. The display falls back to a power symbol
 # for anything it does not know.
@@ -119,6 +142,8 @@ WEATHER_WORDS = {
     "pouring": "Pouring", "rainy": "Rain", "snowy": "Snow", "snowy-rainy": "Sleet",
     "sunny": "Sunny", "windy": "Windy", "windy-variant": "Windy",
 }
+MEDIA_WORDS = {"playing": "Playing", "paused": "Paused", "idle": "Idle", "off": "Off", "on": "On",
+               "standby": "Standby", "buffering": "Buffering"}
 COVER_WORDS = {"open": "Open", "closed": "Closed", "opening": "Opening", "closing": "Closing"}
 LOCK_WORDS = {"locked": "Locked", "unlocked": "Unlocked", "locking": "Locking", "unlocking": "Unlocking",
               "jammed": "Jammed!", "open": "Open", "opening": "Opening"}
@@ -136,6 +161,10 @@ USED_ATTRIBUTES = {
     "supported_color_modes", "color_mode", "brightness", "supported_features", "percentage",
     "current_position", "hvac_modes", "hvac_action", "current_temperature", "temperature",
     "min_temp", "max_temp", "target_temp_step", "temperature_unit",
+    # Weather tiles.
+    "humidity", "wind_speed", "wind_speed_unit",
+    # Media tiles. Not media_position: it changes every second.
+    "media_title", "media_artist", "volume_level", "is_volume_muted",
     # From HA's registries rather than the state (backends/homeassistant.py).
     "area", "device", "device_id", "entity_category",
 }
@@ -199,17 +228,46 @@ def has_level(e: EntityState) -> bool:
     return False
 
 
-def tile_def(entity_id: str, e: EntityState | None, cfg: dict) -> dict | None:
+def can_view(entity_id: str, view: str) -> bool:
+    """Whether a tile may draw this entity as a graph or gauge."""
+    return view in W.VIEWS and entity_id.split(".", 1)[0] in NUMERIC_DOMAINS
+
+
+def drawn_kind(entity_id: str, cfg: dict) -> str | None:
+    """The kind a tile draws, its view taken into account."""
+    view = cfg.get("view")
+    if view and can_view(entity_id, view):
+        return view
+    return tile_kind(entity_id)
+
+
+def tile_def(entity_id: str, e: EntityState | None, cfg: dict, proto: int = 2) -> dict | None:
     """The tile as it appears in a layout message. None if no tile kind fits.
     `e` is None when the backend does not (yet) know the entity: the tile is
-    still sent, and shows as unavailable."""
-    kind = tile_kind(entity_id)
+    still sent, and shows as unavailable. `proto` is the display's protocol
+    version: older firmware gets kinds it knows."""
+    kind = drawn_kind(entity_id, cfg)
     if not kind:
         return None
+    if proto < 2:
+        kind = OLD_KIND.get(kind, kind)
     name = cfg.get("name") or (e.name if e else entity_id)
     t = {"e": entity_id, "k": kind, "n": clip(name, MAX_NAME)}
     if kind == "light":
         t["dim"] = bool(e and has_level(e))
+    if proto >= 2 and cfg.get("wide", kind in WIDE_BY_DEFAULT):
+        t["w"] = 2
+    if kind == "graph":
+        t["h"] = int(cfg.get("hours") or W.DEFAULT_HOURS)
+    elif kind == "gauge":
+        dc = e.attributes.get("device_class") if e else None
+        t["lo"], t["hi"] = W.gauge_range(dc, cfg)
+        warn, bad = DEFAULT_LEVELS.get(dc, (None, None))
+        warn, bad = cfg.get("warn", warn), cfg.get("bad", bad)
+        if warn is not None:
+            t["wn"] = warn
+        if bad is not None:
+            t["bd"] = bad
     icon = ICON_BY_DOMAIN.get(entity_id.split(".", 1)[0])
     if icon:
         t["ic"] = icon
@@ -331,6 +389,36 @@ def state_msg(entity_id: str, e: EntityState | None, cfg: dict | None = None) ->
                 m["txt"] = "Enabled" if m["on"] else "Disabled"
     elif kind == "sensor":
         _sensor(e, cfg, m)
+        if d in NUMERIC_DOMAINS:
+            num = _number(e.state)
+            if num is not None:
+                m["num"] = num          # graph and gauge tiles plot this
+    elif kind == "weather":
+        _sensor(e, cfg, m)              # val, unit, txt: what older firmware shows
+        m["cond"] = e.state
+        hum = _number(a.get("humidity"))
+        if hum is not None:
+            m["hum"] = round(hum)
+        wind = _number(a.get("wind_speed"))
+        if wind is not None:
+            m["wind"] = clip(f"{wind:.0f} {a.get('wind_speed_unit') or ''}".strip(), MAX_VAL)
+    elif kind == "media":
+        m["on"] = e.state == "playing"
+        word = MEDIA_WORDS.get(e.state, e.state.replace("_", " ").capitalize())
+        m["val"] = clip(word, MAX_VAL)  # what older firmware shows
+        m["unit"], m["lvl"] = "", LEVEL_NONE
+        m["st"] = e.state
+        title, artist = a.get("media_title"), a.get("media_artist")
+        if title:
+            m["ti"] = clip(str(title), MAX_TITLE)
+            m["txt"] = clip(str(title), MAX_TXT)
+        if artist:
+            m["ar"] = clip(str(artist), MAX_ARTIST)
+        vol = _number(a.get("volume_level"))
+        if vol is not None:
+            m["vol"] = int(round(vol * 100))
+        if a.get("is_volume_muted"):
+            m["mute"] = True
     elif kind == "climate":
         m["mode"] = e.state
         m["modes"] = [x for x in a.get("hvac_modes", []) if x in CLIMATE_MODES][:4]
@@ -353,7 +441,8 @@ def action_to_service(entity_id: str, e: EntityState | None, action: str, value=
 
     Actions: toggle, on, off (light, switch kinds); bri (0-100: light
     brightness, fan speed, cover position); target (a temperature) and mode
-    (an hvac mode) for climate; press (button kind).
+    (an hvac mode) for climate; press (button kind); play (play/pause), next,
+    prev and vol (0-100) for media players.
     """
     if e is None or not e.available:
         raise ActionError(f"{entity_id} is not available")
@@ -401,5 +490,18 @@ def action_to_service(entity_id: str, e: EntityState | None, action: str, value=
         if domain in ("scene", "script"):
             return domain, "turn_on", data
         return domain, "press", data
+
+    if kind == "media":
+        if action in ("play", "toggle"):
+            return domain, "media_play_pause", data
+        if action == "next":
+            return domain, "media_next_track", data
+        if action == "prev":
+            return domain, "media_previous_track", data
+        if action == "vol":
+            pct = _number(value)
+            if pct is None:
+                raise ActionError("the volume must be a number")
+            return domain, "volume_set", {**data, "volume_level": max(0, min(100, pct)) / 100}
 
     raise ActionError(f"{entity_id} cannot {action}")

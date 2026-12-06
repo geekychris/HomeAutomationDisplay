@@ -22,12 +22,45 @@
 #define HUB_MAX_MODES      4
 #define HUB_MAX_SCENES     6        // on the scene strip
 #define HUB_SCENE_ID_LEN   12
+#define HUB_MAX_EXTRA      6        // graph, gauge, weather and media tiles (the hub's MAX_RICH_TILES)
+#define HUB_HIST_POINTS    96       // a graph's points (widgets.MAX_HIST_POINTS)
+#define HUB_FORECAST_DAYS  5
 
 // What a tile draws. The hub maps every Home Assistant domain onto one of
 // these (hub/had_hub/entities.py): LIGHT is on/off with an optional 0-100
 // level (lights, fans, covers), SWITCH is on/off (switches, locks, ...),
-// BUTTON is tap-to-run (scenes, scripts, buttons).
-typedef enum { HUB_LIGHT, HUB_SWITCH, HUB_SENSOR, HUB_CLIMATE, HUB_BUTTON } hub_kind_t;
+// BUTTON is tap-to-run (scenes, scripts, buttons). GRAPH and GAUGE draw a
+// numeric sensor as a history line or a dial; WEATHER is now plus a forecast;
+// MEDIA is a media player.
+typedef enum { HUB_LIGHT, HUB_SWITCH, HUB_SENSOR, HUB_CLIMATE, HUB_BUTTON,
+               HUB_GRAPH, HUB_GAUGE, HUB_WEATHER, HUB_MEDIA } hub_kind_t;
+
+// What the newer tiles carry beyond the state every tile has. Each such tile
+// gets one of these (hub_layout_t.extra) at layout time.
+typedef struct {
+    char   d[4];                    // "Mon"
+    char   c[16];                   // HA condition: "rainy", "partlycloudy", ...
+    float  hi, lo;                  // NAN if not given
+} hub_day_t;
+
+typedef union {
+    struct {                        // GRAPH: the hub's "hist" message
+        uint16_t hours;
+        uint8_t  n;                 // points received (0: none yet)
+        float    lo, hi;
+        float    v[HUB_HIST_POINTS];   // NAN where there is no data
+    } graph;
+    struct {                        // GAUGE: from the layout
+        float lo, hi, wn, bd;       // wn/bd NAN when there are no bands
+    } gauge;
+    struct {                        // WEATHER: the hub's "fc" message
+        uint8_t   nd;
+        hub_day_t day[HUB_FORECAST_DAYS];
+    } weather;
+    struct {                        // MEDIA: from the state
+        char ti[48], ar[32];
+    } media;
+} hub_extra_t;
 
 // The tile's corner symbol, from the layout's "ic".
 typedef enum { HUB_IC_POWER, HUB_IC_FAN, HUB_IC_COVER, HUB_IC_BELL, HUB_IC_LOCK, HUB_IC_PLAY } hub_icon_t;
@@ -39,6 +72,8 @@ typedef struct {
     hub_icon_t icon;
     uint8_t    page;
     bool       dimmable;            // light: has a level slider
+    uint8_t    span;                // columns: 1, or 2 for a wide tile
+    int8_t     extra;               // index into hub_layout_t.extra, or -1
     // Live state. seq goes up with every change.
     uint32_t   seq;
     bool       ok;                  // available
@@ -51,6 +86,11 @@ typedef struct {
     char       mode[10], act[10];   // climate: hvac mode, hvac action
     char       modes[HUB_MAX_MODES][10];
     uint8_t    nmodes;
+    float      num;                 // graph, gauge: the reading as a number; NAN if none
+    char       cond[16];            // weather: HA condition
+    int8_t     hum;                 // weather: humidity %, -1 if none
+    char       wind[12];            // weather: "14 km/h"
+    int8_t     vol;                 // media: volume 0-100, -1 if none
 } hub_tile_t;
 
 // A scene on this display's strip. The hub keeps what is in it; the display
@@ -69,6 +109,8 @@ typedef struct {
     char       page[HUB_MAX_PAGES][HUB_PAGE_NAME_LEN];
     uint8_t    ntiles;
     hub_tile_t tiles[HUB_MAX_TILES];
+    uint8_t    nextra;
+    hub_extra_t extra[HUB_MAX_EXTRA];
     uint8_t    nscenes;
     hub_scene_t scenes[HUB_MAX_SCENES];
     int8_t     active;              // the scene that is on (index), or -1
@@ -104,6 +146,8 @@ bool hub_brightness(const char *entity, int pct);
 bool hub_target(const char *entity, float temp);
 bool hub_mode(const char *entity, const char *mode);
 bool hub_press(const char *entity);                 // button tiles
+bool hub_media(const char *entity, const char *action);   // "play" (play/pause), "next", "prev"
+bool hub_volume(const char *entity, int pct);
 bool hub_scene_apply(const char *scene_id);         // guesses it is now the active one
 bool hub_scene_save(const char *scene_id);          // the hub answers with a note or an error
 

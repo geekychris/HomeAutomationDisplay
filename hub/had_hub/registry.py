@@ -1,8 +1,9 @@
 """Which entities go on which display.
 
 Each display has an id (from its MAC, e.g. "cyd-a1b2c3"), a name you give
-it, and pages of tiles. A tile names an entity and may override its label
-and, for sensors, the warn/bad thresholds. Displays that connect for the
+it, and pages of tiles. A tile names an entity and may override its label; for
+sensors, the warn/bad thresholds and a view (graph with its hours, gauge
+with its min/max); and whether it is two columns wide. Displays that connect for the
 first time are added with no pages, so they show up in the admin page ready
 to be set up.
 
@@ -23,6 +24,7 @@ from pathlib import Path
 
 from . import entities as E
 from . import scenes as S
+from . import widgets as W
 
 DISPLAY_ID = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 ENTITY_ID = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
@@ -67,12 +69,31 @@ def validate_layout(cfg: dict) -> dict:
             clean = {"entity": entity}
             if t.get("name"):
                 clean["name"] = str(t["name"])
-            for k in ("warn", "bad"):
+            for k in ("warn", "bad", "min", "max"):
                 if t.get(k) not in (None, ""):
                     try:
                         clean[k] = float(t[k])
                     except (TypeError, ValueError):
                         raise ConfigError(f"{entity}: {k} must be a number") from None
+            view = t.get("view") or None
+            if view:
+                if view not in W.VIEWS:
+                    raise ConfigError(f"{entity}: '{view}' is not a way to show a tile")
+                if not E.can_view(entity, view):
+                    raise ConfigError(f"{entity}: only numeric sensors can be shown as a {view}")
+                clean["view"] = view
+            if t.get("hours") not in (None, ""):
+                try:
+                    hours = int(t["hours"])
+                except (TypeError, ValueError):
+                    raise ConfigError(f"{entity}: hours must be a whole number") from None
+                if hours not in W.HOURS_CHOICES:
+                    raise ConfigError(f"{entity}: a graph can show {', '.join(map(str, W.HOURS_CHOICES))} hours")
+                clean["hours"] = hours
+            if "min" in clean and "max" in clean and clean["max"] <= clean["min"]:
+                raise ConfigError(f"{entity}: the gauge's max must be above its min")
+            if t.get("wide") is not None:
+                clean["wide"] = bool(t["wide"])
             tiles.append(clean)
         if len(tiles) > E.MAX_TILES_PER_PAGE:
             raise ConfigError(f"page '{pname}' has {len(tiles)} tiles; the most is {E.MAX_TILES_PER_PAGE}")
@@ -80,6 +101,10 @@ def validate_layout(cfg: dict) -> dict:
         out_pages.append({"name": pname, "tiles": tiles})
     if total > E.MAX_TILES:
         raise ConfigError(f"{total} tiles in all; a display holds at most {E.MAX_TILES}")
+    rich = sum(1 for p in out_pages for t in p["tiles"]
+               if E.drawn_kind(t["entity"], t) in ("graph", "gauge", "weather", "media"))
+    if rich > E.MAX_RICH_TILES:
+        raise ConfigError(f"{rich} graph, gauge, weather and media tiles; a display holds at most {E.MAX_RICH_TILES}")
     scenes = cfg.get("scenes", [])
     if not isinstance(scenes, list) or not all(isinstance(x, str) and SCENE_ID.match(x) for x in scenes):
         raise ConfigError("scenes must be a list of scene ids")

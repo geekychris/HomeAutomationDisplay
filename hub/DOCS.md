@@ -23,6 +23,15 @@ apply it, or hold it to save the room into it (unless the scene is locked).
 These scenes are kept by this add-on, not in Home Assistant's scene list.
 [More about scenes](https://github.com/geekychris/HomeAutomationDisplay/blob/master/docs/scenes.md).
 
+## Graphs, gauges, weather and media
+
+A numeric sensor's tile can be a **Graph** (its history from the recorder,
+1 hour to 7 days) or a **Gauge** (a dial with good / warn / bad bands): pick
+it on the tile's row. Weather entities show the forecast, and media players
+get play / pause, skip and volume. These need display firmware 0.6.0 or
+later; older displays show a plain value.
+[More about these tiles](https://github.com/geekychris/HomeAutomationDisplay/blob/master/docs/widgets.md).
+
 ## Options
 
 - **lan_admin**: also serve the admin page at `http://<this host>:8390/`
@@ -51,8 +60,8 @@ included in Home Assistant backups.
 
 Lights, fans, covers, switches, input booleans, automations, sirens,
 humidifiers, locks, sensors, binary sensors, numbers, counters, selects,
-texts, people, device trackers, weather, sun, updates, thermostats, scenes,
-scripts and buttons. See the
+texts, people, device trackers, weather (with a forecast), sun, updates,
+thermostats, media players, scenes, scripts and buttons. See the
 [entity reference](https://github.com/geekychris/HomeAutomationDisplay/blob/master/docs/entities.md).
 
 ## License

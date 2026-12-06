@@ -3,12 +3,17 @@
 # at 0x0 with esptool or a web flasher:
 #   dist/home-automation-display-<version>-<board>.bin
 #   scripts/build-firmware.sh              every board
-#   scripts/build-firmware.sh st7796r      one (cyd, st7796r, sunton35c)
+#   scripts/build-firmware.sh st7796r      one (cyd, st7796r, sunton35c, crowpanel_p4_9)
+# crowpanel_p4_9 (the 9" ESP32-P4) builds with ESP-IDF rather than PlatformIO
+# (scripts/idf.sh), and only when ESP-IDF is installed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 BOARDS=("$@")
-[ ${#BOARDS[@]} -gt 0 ] || BOARDS=(cyd st7796r sunton35c)
+if [ ${#BOARDS[@]} -eq 0 ]; then
+    BOARDS=(cyd st7796r sunton35c)
+    [ -f "${IDF_PATH:-$HOME/esp/esp-idf}/export.sh" ] && BOARDS+=(crowpanel_p4_9)
+fi
 PIO=${PIO:-$(command -v pio || echo "$HOME/.platformio/penv/bin/pio")}
 scripts/prepare-idf.sh
 
@@ -21,6 +26,17 @@ pio_python="$HOME/.platformio/penv/bin/python"
 if [ -f "$pio_esptool" ] && [ -x "$pio_python" ]; then ESPTOOL=("$pio_python" "$pio_esptool"); fi
 
 for board in "${BOARDS[@]}"; do
+    if [ "$board" = crowpanel_p4_9 ]; then
+        BOARD=$board scripts/idf.sh build
+        b=build-$board
+        out=dist/home-automation-display-${version}-${board}.bin
+        # The P4's bootloader sits at 0x2000, not 0x1000.
+        "${ESPTOOL[@]}" --chip esp32p4 merge_bin -o "$out" --flash_mode dio --flash_size 16MB \
+            0x2000 "$b/bootloader/bootloader.bin" 0x8000 "$b/partition_table/partition-table.bin" \
+            0x10000 "$b/home_automation_display.bin"
+        echo "built $out"
+        continue
+    fi
     "$PIO" run -e "$board"
     b=.pio/build/$board
     out=dist/home-automation-display-${version}-${board}.bin

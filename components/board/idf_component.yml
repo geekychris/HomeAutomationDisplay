@@ -16,3 +16,15 @@ dependencies:
     version: "^1.0.2"
     rules:
       - if: "target in [esp32p4]"
+  # Wi-Fi on the P4 boards: an ESP32-C6 running esp-hosted, behind the
+  # usual esp_wifi API. The host side must match the esp-hosted version on
+  # the C6: boards ship with 2.12 (Elecrow's firmware 2.12.3), and an older
+  # host (2.7, as in Elecrow's demos) connects but loses unicast traffic.
+  espressif/esp_hosted:
+    version: "~2.12.0"
+    rules:
+      - if: "target in [esp32p4]"
+  espressif/esp_wifi_remote:
+    version: ">=0.16.1"
+    rules:
+      - if: "target in [esp32p4]"

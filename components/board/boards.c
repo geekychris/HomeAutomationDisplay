@@ -42,6 +42,18 @@ const board_def_t BOARD = {
 };
 #endif
 
+#elif CONFIG_HAD_BOARD_CROWPANEL_P4_9
+// Elecrow CrowPanel Advanced 9" ESP32-P4 HMI. EK79007 1024x600 on two MIPI
+// DSI lanes (board_dsi.c), already landscape. GT911 touch on I2C, reporting
+// screen coordinates. Backlight: the boost converter's enable on GPIO 31.
+// From Elecrow's demos and schematics (github.com/Elecrow-RD, V1.0-V1.2).
+const board_def_t BOARD = {
+    .info = { "crowpanel_p4_9", "9\" CrowPanel Advanced ESP32-P4", 1024, 600 },
+    .lcd = LCD_EK79007, .rst = 41, .bl = 31,
+    .touch = TOUCH_GT911, .t_sda = 45, .t_scl = 46, .t_int = 42, .t_rst = 40,
+    .t_x_max = 1024, .t_y_max = 600,
+};
+
 #else
 #error "No board entry for the board chosen in menuconfig"
 #endif

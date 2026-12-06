@@ -22,7 +22,7 @@ static const char *TAG = "hub";
 
 void hub_web_start(void);         // hub_web.c
 
-#define PROTO        1
+#define PROTO        2           // 2: graph, gauge, weather and media tiles, wide tiles
 #define MAX_MSG      8192           // a full layout is ~3 KB
 #define REDISCOVER_S 30             // offline this long: ask mDNS again (the hub may have moved)
 
@@ -155,7 +155,33 @@ static void on_layout(const cJSON *m)
             else if (!strcmp(k, "sensor"))  T->kind = HUB_SENSOR;
             else if (!strcmp(k, "climate")) T->kind = HUB_CLIMATE;
             else if (!strcmp(k, "button"))  T->kind = HUB_BUTTON;
+            else if (!strcmp(k, "graph"))   T->kind = HUB_GRAPH;
+            else if (!strcmp(k, "gauge"))   T->kind = HUB_GAUGE;
+            else if (!strcmp(k, "weather")) T->kind = HUB_WEATHER;
+            else if (!strcmp(k, "media"))   T->kind = HUB_MEDIA;
             else continue;              // a kind this firmware does not know: skip it
+            T->extra = -1;
+            if (T->kind >= HUB_GRAPH) {
+                // The newer tiles keep more than the state: give them a slot,
+                // or draw them as a plain sensor if there are none left.
+                if (L->nextra < HUB_MAX_EXTRA) {
+                    T->extra = L->nextra++;
+                    hub_extra_t *X = &L->extra[T->extra];
+                    if (T->kind == HUB_GRAPH) {
+                        X->graph.hours = (uint16_t)num_or(cJSON_GetObjectItem(t, "h"), 24);
+                    } else if (T->kind == HUB_GAUGE) {
+                        X->gauge.lo = num_or(cJSON_GetObjectItem(t, "lo"), 0);
+                        X->gauge.hi = num_or(cJSON_GetObjectItem(t, "hi"), 100);
+                        if (X->gauge.hi <= X->gauge.lo) X->gauge.hi = X->gauge.lo + 1;
+                        X->gauge.wn = num_or(cJSON_GetObjectItem(t, "wn"), NAN);
+                        X->gauge.bd = num_or(cJSON_GetObjectItem(t, "bd"), NAN);
+                    }
+                } else {
+                    T->kind = HUB_SENSOR;
+                }
+            }
+            T->span = num_or(cJSON_GetObjectItem(t, "w"), 1) >= 2 ? 2 : 1;
+            if (T->kind == HUB_CLIMATE) T->span = 2;    // older hubs do not say
             const char *ic = cJSON_GetStringValue(cJSON_GetObjectItem(t, "ic"));
             T->icon = !ic ? HUB_IC_POWER : !strcmp(ic, "fan") ? HUB_IC_FAN : !strcmp(ic, "cover") ? HUB_IC_COVER
                     : !strcmp(ic, "bell") ? HUB_IC_BELL : !strcmp(ic, "lock") ? HUB_IC_LOCK
@@ -164,7 +190,8 @@ static void on_layout(const cJSON *m)
             copy_str(T->name, sizeof(T->name), cJSON_GetObjectItem(t, "n"));
             T->dimmable = cJSON_IsTrue(cJSON_GetObjectItem(t, "dim"));
             T->page = L->npages;
-            T->cur = T->tgt = NAN;
+            T->cur = T->tgt = T->num = NAN;
+            T->hum = T->vol = -1;
             L->ntiles++;
         }
         L->npages++;
@@ -213,6 +240,53 @@ static void on_state(const cJSON *m)
             if (T->nmodes >= HUB_MAX_MODES) break;
             copy_str(T->modes[T->nmodes++], sizeof(T->modes[0]), x);
         }
+        T->num = num_or(cJSON_GetObjectItem(m, "num"), NAN);
+        copy_str(T->cond, sizeof(T->cond), cJSON_GetObjectItem(m, "cond"));
+        T->hum = (int8_t)num_or(cJSON_GetObjectItem(m, "hum"), -1);
+        copy_str(T->wind, sizeof(T->wind), cJSON_GetObjectItem(m, "wind"));
+        T->vol = (int8_t)num_or(cJSON_GetObjectItem(m, "vol"), -1);
+        if (T->kind == HUB_MEDIA && T->extra >= 0) {
+            hub_extra_t *X = &s_layout.extra[T->extra];
+            copy_str(X->media.ti, sizeof(X->media.ti), cJSON_GetObjectItem(m, "ti"));
+            copy_str(X->media.ar, sizeof(X->media.ar), cJSON_GetObjectItem(m, "ar"));
+        }
+        T->seq++;
+    }
+    hub_unlock();
+}
+
+// A graph's history ("hist") or a weather tile's forecast ("fc").
+static void on_extra(const cJSON *m, bool hist)
+{
+    const char *e = cJSON_GetStringValue(cJSON_GetObjectItem(m, "e"));
+    if (!e) return;
+    hub_lock();
+    for (int i = 0; i < s_layout.ntiles; i++) {
+        hub_tile_t *T = &s_layout.tiles[i];
+        if (strcmp(T->entity, e) || T->extra < 0) continue;
+        hub_extra_t *X = &s_layout.extra[T->extra];
+        const cJSON *x;
+        if (hist && T->kind == HUB_GRAPH) {
+            X->graph.n = 0;
+            cJSON_ArrayForEach(x, cJSON_GetObjectItem(m, "v")) {
+                if (X->graph.n >= HUB_HIST_POINTS) break;
+                X->graph.v[X->graph.n++] = num_or(x, NAN);
+            }
+            X->graph.lo = num_or(cJSON_GetObjectItem(m, "lo"), NAN);
+            X->graph.hi = num_or(cJSON_GetObjectItem(m, "hi"), NAN);
+        } else if (!hist && T->kind == HUB_WEATHER) {
+            X->weather.nd = 0;
+            cJSON_ArrayForEach(x, cJSON_GetObjectItem(m, "d")) {
+                if (X->weather.nd >= HUB_FORECAST_DAYS) break;
+                hub_day_t *D = &X->weather.day[X->weather.nd++];
+                copy_str(D->d, sizeof(D->d), cJSON_GetObjectItem(x, "d"));
+                copy_str(D->c, sizeof(D->c), cJSON_GetObjectItem(x, "c"));
+                D->hi = num_or(cJSON_GetObjectItem(x, "hi"), NAN);
+                D->lo = num_or(cJSON_GetObjectItem(x, "lo"), NAN);
+            }
+        } else {
+            continue;
+        }
         T->seq++;
     }
     hub_unlock();
@@ -228,6 +302,10 @@ static void on_message(const char *text)
         on_state(m);
     } else if (!strcmp(t, "layout")) {
         on_layout(m);
+    } else if (!strcmp(t, "hist")) {
+        on_extra(m, true);
+    } else if (!strcmp(t, "fc")) {
+        on_extra(m, false);
     } else if (!strcmp(t, "active")) {
         const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(m, "s"));
         hub_lock();
@@ -380,6 +458,25 @@ bool hub_press(const char *entity)
     return send_act(entity, "press", NULL);         // nothing to guess: the hub's state says if it runs
 }
 
+static void g_play(hub_tile_t *t, const void *a) { t->on = !t->on; }
+static void g_vol(hub_tile_t *t, const void *a) { t->vol = (int8_t)*(const int *)a; }
+
+bool hub_media(const char *entity, const char *action)
+{
+    if (!send_act(entity, action, NULL)) return false;
+    if (!strcmp(action, "play")) guess(entity, g_play, NULL);
+    return true;
+}
+
+bool hub_volume(const char *entity, int pct)
+{
+    char v[8];
+    snprintf(v, sizeof(v), "%d", pct);
+    if (!send_act(entity, "vol", v)) return false;
+    guess(entity, g_vol, &pct);
+    return true;
+}
+
 static bool send_scene(const char *type, const char *scene_id)
 {
     if (!s_ws || !esp_websocket_client_is_connected(s_ws)) return false;
@@ -492,7 +589,7 @@ static void hub_task(void *arg)
         }
         stop_client();
         hub_lock();
-        s_layout.npages = s_layout.ntiles = s_layout.nscenes = 0;
+        s_layout.npages = s_layout.ntiles = s_layout.nscenes = s_layout.nextra = 0;
         s_layout.active = -1;
         snprintf(s_layout.msg, sizeof(s_layout.msg), "%s", "");
         s_layout.gen++;
@@ -505,8 +602,14 @@ static void hub_task(void *arg)
 esp_err_t hub_start(void)
 {
     uint8_t mac[6];
-    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    netcfg_mac(mac);                    // the same MAC the hostname is made from
+    // "cyd-" on the classic ESP32 boards (kept for the ids hubs already know),
+    // "p4-" on the ESP32-P4 ones.
+#if CONFIG_IDF_TARGET_ESP32P4
+    snprintf(s_id, sizeof(s_id), "p4-%02x%02x%02x", mac[3], mac[4], mac[5]);
+#else
     snprintf(s_id, sizeof(s_id), "cyd-%02x%02x%02x", mac[3], mac[4], mac[5]);
+#endif
     lock_handle();
     ESP_LOGI(TAG, "display id %s", s_id);
     hub_web_start();

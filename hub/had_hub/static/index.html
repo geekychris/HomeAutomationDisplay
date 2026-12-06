@@ -63,6 +63,9 @@ h2.next { margin-top: 20px; }
 .tile .opts { display: flex; gap: 6px; flex-wrap: wrap; }
 .tile .opts input { width: 100%; }
 .tile .opts input.num { width: 64px; }
+.tile .opts input[type=checkbox] { width: auto; margin: 0; }
+.tile .opts label { display: flex; gap: 4px; align-items: center; white-space: nowrap; }
+.tile .opts select { width: auto; }
 @media (max-width: 700px) { .tile { grid-template-columns: 22px minmax(0, 1fr) auto; } .tile .opts { grid-column: 2 / -1; grid-row: 2; } }
 .kind { font-size: 15px; text-align: center; }
 .ent div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -160,7 +163,7 @@ footer { padding: 4px 20px 20px; font-size: 12px; color: var(--muted); text-alig
 <footer>&copy; 2026 Chris Collins &middot; <a href="https://github.com/geekychris/HomeAutomationDisplay/blob/master/LICENSE" target="_blank" rel="noopener">MIT License</a></footer>
 
 <script>
-const KIND_ICON = { light: "💡", switch: "⏻", sensor: "📈", climate: "🌡", button: "▶" };
+const KIND_ICON = { light: "💡", switch: "⏻", sensor: "📈", climate: "🌡", button: "▶", weather: "⛅", media: "🎵" };
 const DOMAIN_ICON = { fan: "🌀", cover: "🪟", lock: "🔒", automation: "⚙", person: "🧍", weather: "⛅", scene: "🎬", script: "📜" };
 const iconOf = e => DOMAIN_ICON[e?.domain] || KIND_ICON[e?.kind] || "?";
 // Relative to the page, so the hub works behind Home Assistant's ingress (/api/hassio_ingress/<token>/).
@@ -199,6 +202,7 @@ function describe(e) {
   if (e.domain === "fan") return e.state === "on" && a.percentage ? `on · ${a.percentage}%` : e.state;
   if (e.domain === "cover") return a.current_position !== undefined ? `${e.state} · ${a.current_position}%` : e.state;
   if (e.domain === "weather") return `${e.state} · ${a.temperature}${a.temperature_unit || ""}`;
+  if (e.kind === "media") return [e.state, a.media_title, a.media_artist].filter(Boolean).join(" · ");
   if (e.kind === "climate") return `${e.state} · ${a.current_temperature}° → ${a.temperature}° (${a.hvac_action})`;
   if (e.kind === "sensor") return `${e.state}${a.unit_of_measurement ? " " + a.unit_of_measurement : ""}`;
   return e.state;
@@ -293,6 +297,14 @@ function renderTile(p, t, ti) {
   const where = [e?.attributes.device, areaOf(t.entity)].filter(x => x && x !== nameOf(t.entity)).join(" · ");
   const field = (key, ph, cls) => h("input", { class: cls, value: t[key] ?? "", placeholder: ph, title: ph,
     oninput: ev => { if (ev.target.value === "") delete t[key]; else t[key] = ev.target.value; change(); } });
+  // Numeric sensors can be drawn as a graph or a gauge (needs firmware 0.6 or later).
+  const numeric = info.view_domains.includes(t.entity.split(".")[0]);
+  const view = numeric ? (t.view || "") : "";
+  const drawn = view || kind;
+  const setView = v => { if (v) t.view = v; else delete t.view; if (v !== "graph") delete t.hours;
+                         if (v !== "gauge") { delete t.min; delete t.max; } change(); renderEditor(); };
+  const wideDefault = info.wide_by_default.includes(drawn);
+  const wide = t.wide ?? wideDefault;
   return h("div", { class: "tile" },
     h("span", { class: "kind", title: kind }, iconOf(e)),
     h("div", { class: "ent" },
@@ -300,8 +312,21 @@ function renderTile(p, t, ti) {
       h("div", { class: "small muted", "data-state": t.entity }, `${t.entity} · ${describe(e)}`)),
     h("div", { class: "opts" },
       field("name", "Label on screen"),
-      kind === "sensor" ? field("warn", "Warn ≥", "num") : null,
-      kind === "sensor" ? field("bad", "Bad ≥", "num") : null),
+      numeric ? h("select", { title: "How the tile shows it", onchange: ev => setView(ev.target.value) },
+        h("option", { value: "", selected: !view }, "Value"),
+        h("option", { value: "graph", selected: view === "graph" }, "Graph"),
+        h("option", { value: "gauge", selected: view === "gauge" }, "Gauge")) : null,
+      view === "graph" ? h("select", { title: "How far back the graph goes",
+          onchange: ev => { t.hours = +ev.target.value; change(); } },
+        ...info.hours.map(n => h("option", { value: n, selected: (t.hours || info.default_hours) === n },
+          n < 24 ? `${n} h` : n % 24 ? `${n} h` : n === 24 ? "1 day" : `${n / 24} days`))) : null,
+      view === "gauge" ? field("min", "Min", "num") : null,
+      view === "gauge" ? field("max", "Max", "num") : null,
+      kind === "sensor" && view !== "graph" ? field("warn", "Warn ≥", "num") : null,
+      kind === "sensor" && view !== "graph" ? field("bad", "Bad ≥", "num") : null,
+      h("label", { class: "small muted", title: "Two columns wide (a full row on the 2.8\" screen)" },
+        h("input", { type: "checkbox", checked: wide, onchange: ev => {
+          if (ev.target.checked === wideDefault) delete t.wide; else t.wide = ev.target.checked; change(); } }), " Wide")),
     h("div", { class: "row", style: "gap:4px;flex-wrap:nowrap" },
       h("button", { class: "icon", title: "Move up", disabled: ti === 0, onclick: () => { [p.tiles[ti - 1], p.tiles[ti]] = [p.tiles[ti], p.tiles[ti - 1]]; change(); renderEditor(); } }, "↑"),
       h("button", { class: "icon", title: "Remove", onclick: () => { p.tiles.splice(ti, 1); change(); renderEditor(); } }, "✕")));
@@ -340,12 +365,12 @@ async function remove() {
 // A real house has hundreds of entities. They are grouped (by device, area or
 // type) into collapsible groups, filtered by search, type and category, and
 // a group's rows are only built when it is open.
-const KIND_ORDER = ["light", "switch", "climate", "button", "sensor"];
-const KIND_LABEL = { light: "Lights, fans and covers", switch: "Switches and locks", climate: "Climate", button: "Scenes, scripts and buttons", sensor: "Sensors" };
-const KIND_CHIP = { light: "Lights", switch: "Switches", climate: "Climate", button: "Scenes", sensor: "Sensors" };
+const KIND_ORDER = ["light", "switch", "climate", "button", "sensor", "weather", "media"];
+const KIND_LABEL = { light: "Lights, fans and covers", switch: "Switches and locks", climate: "Climate", button: "Scenes, scripts and buttons", sensor: "Sensors", weather: "Weather", media: "Media players" };
+const KIND_CHIP = { light: "Lights", switch: "Switches", climate: "Climate", button: "Scenes", sensor: "Sensors", weather: "Weather", media: "Media" };
 // Extra words a search finds each type by.
 const KIND_WORDS = { light: "light lamp dimmer", switch: "switch toggle plug outlet", climate: "climate thermostat heating cooling",
-  button: "button scene script run", sensor: "sensor reading" };
+  button: "button scene script run", sensor: "sensor reading graph gauge", weather: "weather forecast", media: "media player speaker music tv" };
 const DOMAIN_WORDS = { lock: "lock door", cover: "cover blind shade curtain shutter garage", fan: "fan", binary_sensor: "binary",
   person: "person presence home away", device_tracker: "tracker presence", automation: "automation", weather: "weather forecast" };
 const ROW_MAX = 400;     // rows built at once while searching; further groups open on demand
@@ -616,6 +641,11 @@ function renderEntity(e, row = document.getElementById("ent-" + e.entity_id)) {
       level !== null ? h("input", { type: "range", min: 0, max: 100, value: on ? level : 0,
         onchange: ev => act("bri", +ev.target.value) }) : null,
       h("button", { class: "toggle" + (on ? " on" : ""), onclick: () => act("toggle") }, word));
+  } else if (e.kind === "media") {
+    ctl = h("div", { class: "ctl" },
+      h("button", { class: "icon", title: "Previous", onclick: () => act("prev") }, "⏮"),
+      h("button", { class: "toggle" + (e.state === "playing" ? " on" : ""), onclick: () => act("play") }, e.state === "playing" ? "Pause" : "Play"),
+      h("button", { class: "icon", title: "Next", onclick: () => act("next") }, "⏭"));
   } else if (e.kind === "button") {
     ctl = h("div", { class: "ctl" }, h("button", { onclick: () => act("press") }, e.domain === "scene" ? "Activate" : e.state === "on" ? "Running" : "Run"));
   } else if (e.kind === "climate") {

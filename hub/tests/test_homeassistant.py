@@ -27,7 +27,7 @@ class FakeHA:
             "sensor.co2": {"entity_id": "sensor.co2", "state": "812.4",
                            "attributes": {"friendly_name": "CO2", "device_class": "carbon_dioxide",
                                           "unit_of_measurement": "ppm"}},
-            "media_player.tv": {"entity_id": "media_player.tv", "state": "playing", "attributes": {}},
+            "camera.door": {"entity_id": "camera.door", "state": "idle", "attributes": {}},
         }
         self.calls = []
         self.sockets = []
@@ -67,6 +67,15 @@ class FakeHA:
                 await ws.send_json({"id": i, "type": "result", "success": True, "result": [
                     {"entity_id": "light.kitchen", "device_id": "dev1", "area_id": None},
                     {"entity_id": "sensor.co2", "area_id": None, "entity_category": "diagnostic", "options": {"sensor": {"display_precision": 1}}}]})
+            elif t == "history/history_during_period":
+                self.calls.append(("history", m["entity_ids"], m["minimal_response"], m["no_attributes"]))
+                await ws.send_json({"id": i, "type": "result", "success": True, "result": {"sensor.co2": [
+                    {"s": "800", "lu": 1000.0}, {"s": "unavailable", "lu": 1500.0}, {"s": "900.5", "lu": 2000.0}]}})
+            elif t == "call_service" and m.get("return_response"):
+                self.calls.append((m["domain"], m["service"], m.get("target"), m.get("service_data")))
+                await ws.send_json({"id": i, "type": "result", "success": True, "result": {"context": {}, "response": {
+                    "weather.home": {"forecast": [{"datetime": "2026-12-07T12:00:00+00:00", "condition": "rainy",
+                                                    "temperature": 9.6, "templow": 3.2}]}}}})
             elif t == "call_service":
                 self.calls.append((m["domain"], m["service"], m.get("target"), m.get("service_data")))
                 entity_id = (m.get("target") or {}).get("entity_id")
@@ -118,7 +127,7 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         await b.start()
         try:
             await until(lambda: b.status()["connected"])
-            self.assertEqual(sorted(b.states()), ["light.kitchen", "sensor.co2"])   # no media_player
+            self.assertEqual(sorted(b.states()), ["light.kitchen", "sensor.co2"])   # no camera
             light = b.get("light.kitchen")
             self.assertEqual(light.attributes["area"], "Kitchen")                    # from the device
             self.assertEqual(light.attributes["device"], "Kitchen ceiling")          # the name the user gave it
@@ -137,6 +146,20 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
 
             with self.assertRaisesRegex(ValueError, "Entity not found"):
                 await b.call_service("light", "turn_on", {"entity_id": "light.nope"})
+        finally:
+            await b.stop()
+
+    async def test_history_and_forecast(self):
+        b = HomeAssistantBackend(self.url, TOKEN)
+        await b.start()
+        try:
+            await until(lambda: b.status()["connected"])
+            self.assertEqual(await b.history("sensor.co2", 0, 3000), [(1000.0, 800.0), (2000.0, 900.5)])
+            self.assertEqual(self.ha.calls[-1], ("history", ["sensor.co2"], True, True))
+            fc = await b.forecast("weather.home")
+            self.assertEqual(fc[0]["condition"], "rainy")
+            self.assertEqual(self.ha.calls[-1], ("weather", "get_forecasts", {"entity_id": "weather.home"},
+                                                 {"type": "daily"}))
         finally:
             await b.stop()
 

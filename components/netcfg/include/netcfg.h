@@ -7,6 +7,7 @@
 // clock, and a watchdog that reconnects when the association looks fine but
 // traffic has stopped getting through.
 #pragma once
+#include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include "esp_err.h"
@@ -32,6 +33,10 @@ int netcfg_saved(char names[][33], int max);
 int netcfg_scan(netcfg_ap_t *out, int max);
 
 bool netcfg_connected(void);
+
+// This display's MAC, which its hostname and hub id are made from: the WiFi
+// station MAC, or on the ESP32-P4 (WiFi on a coprocessor) the chip's own.
+void netcfg_mac(uint8_t mac[6]);
 bool netcfg_time_valid(void);                    // SNTP has set the clock
 
 // This device's name on the network: CONFIG_HAD_HOSTNAME, plus the end of

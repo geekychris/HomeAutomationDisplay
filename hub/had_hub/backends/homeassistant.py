@@ -1,7 +1,8 @@
 """The real house: a WebSocket to Home Assistant.
 
 One connection carries everything: get_states once, then state_changed
-events as they happen, and call_service for taps. Only entities a display
+events as they happen, call_service for taps, and for graph and weather
+tiles the recorder's history and weather.get_forecasts. Only entities a display
 could show (entities.KIND_BY_DOMAIN) are kept, and of their attributes only
 the ones the hub reads (entities.USED_ATTRIBUTES), plus two things from HA's
 registries: the device and area, so the admin page can group by device or
@@ -22,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import logging
+from datetime import datetime, timezone
 from urllib.parse import urlsplit, urlunsplit
 
 import aiohttp
@@ -285,3 +287,33 @@ class HomeAssistantBackend(Backend):
             msg["target"] = target
         log.info("service %s.%s %s %s", domain, service, target or "", data or "")
         await self._command(msg)
+
+    # ------------------------------------------------------------ graphs and forecasts
+
+    async def history(self, entity_id: str, start: float, end: float) -> list[tuple[float, float]]:
+        """From HA's recorder. The minimal, attribute-free form keeps it
+        small: each state is {"s": state, "lu": time}."""
+        if not self._connected:
+            return []
+        iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()
+        result = await self._command({
+            "type": "history/history_during_period", "start_time": iso(start), "end_time": iso(end),
+            "entity_ids": [entity_id], "minimal_response": True, "no_attributes": True,
+            "significant_changes_only": False}, timeout=30) or {}
+        out = []
+        for st in result.get(entity_id, []):
+            t = st.get("lu", st.get("lc"))
+            try:
+                out.append((float(t), float(st.get("s"))))
+            except (TypeError, ValueError):
+                pass                    # unavailable, unknown: a gap
+        return out
+
+    async def forecast(self, entity_id: str) -> list[dict]:
+        if not self._connected:
+            return []
+        result = await self._command({
+            "type": "call_service", "domain": "weather", "service": "get_forecasts",
+            "service_data": {"type": "daily"}, "target": {"entity_id": entity_id},
+            "return_response": True}) or {}
+        return ((result.get("response") or {}).get(entity_id) or {}).get("forecast") or []

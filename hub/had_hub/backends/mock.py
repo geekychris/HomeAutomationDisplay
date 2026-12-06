@@ -2,7 +2,9 @@
 
 It has at least one entity of every tile kind: lights, a fan, covers, a
 lock, switches, an automation, a scene and a script, sensors of several
-sorts, a person, the weather and a heater.
+sorts, a person, the weather (with a forecast), a speaker and a heater.
+Sensors have a history for graph tiles: what was recorded since the mock
+started, and a made-up past before that.
 
 The entities look exactly as Home Assistant reports them (same domains,
 attributes and services), so whatever works against the mock works against
@@ -14,7 +16,11 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import math
 import random
+import time
+from collections import deque
+from datetime import datetime, timedelta, timezone
 
 from .base import Backend
 
@@ -60,7 +66,11 @@ HOUSE = {
     "sensor.door_lock_battery": ("64", {
         "friendly_name": "Lock battery", "device_class": "battery", "unit_of_measurement": "%"}),
     "person.alex": ("home", {"friendly_name": "Alex"}),
-    "weather.home": ("partlycloudy", {"friendly_name": "Weather", "temperature": 8.2, "temperature_unit": "°C"}),
+    "weather.home": ("partlycloudy", {"friendly_name": "Weather", "temperature": 8.2, "temperature_unit": "°C",
+                                      "humidity": 71, "wind_speed": 14, "wind_speed_unit": "km/h"}),
+    "media_player.living_room_speaker": ("paused", {
+        "friendly_name": "Living room speaker", "media_title": "Blue in Green", "media_artist": "Miles Davis",
+        "volume_level": 0.35, "is_volume_muted": False, "supported_features": 152461}),
     # A smart plug, as HA shows one: the switch, and readings beside it.
     "sensor.coffee_maker_power": ("0.0", {
         "friendly_name": "Coffee maker Power", "device_class": "power",
@@ -98,6 +108,7 @@ DEVICES = {
     "garage_door": ("Garage door", "Garage", ["cover.garage_door"]),
     "kitchen_smoke": ("Kitchen smoke alarm", "Kitchen", ["binary_sensor.kitchen_smoke"]),
     "thermostat": ("Thermostat", "Living room", ["climate.house_heater"]),
+    "speaker": ("Living room speaker", "Living room", ["media_player.living_room_speaker"]),
 }
 CATEGORY = {"sensor.coffee_maker_signal": "diagnostic", "sensor.door_lock_battery": "diagnostic"}
 
@@ -112,6 +123,14 @@ def registry_extras() -> dict[str, dict]:
     return extra
 
 
+# The speaker's playlist: next and previous go round it.
+PLAYLIST = [("Blue in Green", "Miles Davis"), ("Avril 14th", "Aphex Twin"), ("Teardrop", "Massive Attack"),
+            ("Pink Moon", "Nick Drake"), ("Windowlicker", "Aphex Twin")]
+# How far a made-up history wanders from the value at start, by device class.
+SWING = {"temperature": 1.5, "humidity": 6, "carbon_dioxide": 300, "volatile_organic_compounds_parts": 90,
+         "power": 400, "battery": 2}
+FORECAST_CONDITIONS = ["sunny", "partlycloudy", "cloudy", "rainy", "partlycloudy", "pouring", "sunny"]
+
 HEATER = "climate.house_heater"
 ROOM_TEMP = "sensor.living_room_temperature"
 OUTSIDE = "sensor.outdoor_temperature"
@@ -125,6 +144,8 @@ class MockBackend(Backend):
         self._tick = tick
         self._rand = random.Random(seed)
         self._task: asyncio.Task | None = None
+        self._started = time.time()
+        self._recorded: dict[str, deque] = {}       # entity -> (time, value) since start
         extras = registry_extras()
         for entity_id, (state, attrs) in copy.deepcopy(HOUSE).items():
             self._set(entity_id, state, {**attrs, **extras.get(entity_id, {})})
@@ -195,6 +216,20 @@ class MockBackend(Backend):
                         attrs.setdefault("brightness", 255)
             else:
                 raise ValueError(f"{domain} has no service {service}")
+        elif domain == "media_player":
+            title = attrs.get("media_title")
+            i = next((n for n, (t, _) in enumerate(PLAYLIST) if t == title), 0)
+            if service == "media_play_pause":
+                state = "paused" if state == "playing" else "playing"
+            elif service in ("media_next_track", "media_previous_track"):
+                i = (i + (1 if service == "media_next_track" else -1)) % len(PLAYLIST)
+                attrs["media_title"], attrs["media_artist"] = PLAYLIST[i]
+            elif service == "volume_set":
+                attrs["volume_level"] = round(float(data["volume_level"]), 2)
+            elif service in ("turn_on", "turn_off"):
+                state = "idle" if service == "turn_on" else "off"
+            else:
+                raise ValueError(f"media_player has no service {service}")
         elif domain == "climate":
             if service == "set_temperature":
                 attrs["temperature"] = float(data["temperature"])
@@ -208,6 +243,63 @@ class MockBackend(Backend):
         else:
             raise ValueError(f"cannot call {domain}.{service}")
         self._set(entity_id, state, attrs)
+
+    # ------------------------------------------------------------ graphs and forecasts
+
+    def _set(self, entity_id: str, state: str, attributes: dict) -> None:
+        super()._set(entity_id, state, attributes)
+        try:
+            v = float(state)
+        except ValueError:
+            return
+        self._recorded.setdefault(entity_id, deque(maxlen=20000)).append((time.time(), v))
+
+    async def history(self, entity_id: str, start: float, end: float) -> list[tuple[float, float]]:
+        """What was recorded since the mock started, and before that a made-up
+        past: a daily swing around the first value, with some noise, the
+        same every time it is asked for."""
+        rec = list(self._recorded.get(entity_id, ()))
+        if not rec:
+            return []
+        out = [(t, v) for t, v in rec if start <= t <= end]
+        before = [(t, v) for t, v in rec if t < start]
+        if before:
+            return [before[-1]] + out
+        e = self.get(entity_id)
+        swing = SWING.get(e.attributes.get("device_class") if e else None, abs(rec[0][1]) * 0.05 + 1)
+        base = rec[0][1]
+        rnd = random.Random(entity_id)
+        phase = rnd.uniform(0, 2 * math.pi)
+        made, t = [], start
+        step = max(60.0, (end - start) / 400)
+        while t < min(self._started, end):
+            day = math.sin(2 * math.pi * t / 86400 + phase)
+            wobble = math.sin(2 * math.pi * t / 5400 + phase * 3) * 0.25
+            made.append((t, base + swing * (day + wobble) / 1.25 * 0.8 + rnd.uniform(-0.05, 0.05) * swing))
+            t += step
+        # Join the made-up past to the first real value without a jump.
+        if made:
+            gap = base - made[-1][1]
+            n = min(len(made), 20)
+            for k in range(n):
+                tt, vv = made[len(made) - n + k]
+                made[len(made) - n + k] = (tt, vv + gap * (k + 1) / n)
+        return made + out
+
+    async def forecast(self, entity_id: str) -> list[dict]:
+        e = self.get(entity_id)
+        if not e or e.domain != "weather":
+            return []
+        now = float(e.attributes.get("temperature") or 10)
+        today = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+        rnd = random.Random(today.date().isoformat())
+        out = []
+        for d in range(5):
+            hi = now + 3 + rnd.uniform(-3, 3)
+            out.append({"datetime": (today + timedelta(days=d)).isoformat(),
+                        "condition": FORECAST_CONDITIONS[(today.toordinal() + d) % len(FORECAST_CONDITIONS)],
+                        "temperature": round(hi, 1), "templow": round(hi - 4 - rnd.uniform(0, 4), 1)})
+        return out
 
     def set_state(self, entity_id: str, state: str, **attrs) -> None:
         """Change an entity directly, as if something outside the hub did it

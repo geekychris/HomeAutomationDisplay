@@ -26,7 +26,11 @@ flowchart LR
 - **Many entity types.** Lights (dimming), fans (speed), covers (position),
   switches, locks, automations, sirens, scenes, scripts, buttons, sensors
   coloured by level (CO2, VOC, PM2.5, battery...), binary sensors, people,
-  weather, and thermostats. [The full list](docs/entities.md).
+  weather with a forecast, media players, and thermostats.
+  [The full list](docs/entities.md).
+- **Graphs and gauges.** Show a sensor's history as a line (an hour to a
+  week, from HA's recorder), or as a dial with good / warn / bad bands.
+  [Widgets](docs/widgets.md).
 - **Scenes.** Make scenes in the admin page (or capture the room as it is),
   and give each display a strip of them along the bottom of the screen: tap
   to apply, hold to save the room into one. The scene that is on lights up.
@@ -71,9 +75,11 @@ make hub        # mock house: http://localhost:8390/, virtual display: http://lo
 | [docs/install.md](docs/install.md) | Installing the hub (add-on, Docker, venv) and the firmware; first-time setup; troubleshooting |
 | [docs/entities.md](docs/entities.md) | Every supported entity type: what it shows, what a tap does, which service it calls |
 | [docs/scenes.md](docs/scenes.md) | Scenes: making them, each display's scene strip, saving from a display |
+| [docs/widgets.md](docs/widgets.md) | Graphs, gauges, weather and media tiles, and wide tiles |
 | [docs/architecture.md](docs/architecture.md) | How the pieces fit, with diagrams: startup, taps, layouts, reconnects, firmware internals, security |
 | [docs/extending.md](docs/extending.md) | Adding entity types, tile kinds and backends; porting to other boards; releasing |
 | [docs/protocol.md](docs/protocol.md) | The display ↔ hub messages |
+| [docs/enclosure.md](docs/enclosure.md) | A 3D-printed wall case for the 9" CrowPanel: parts, screws, printing, assembly and mounting |
 | [hub/README.md](hub/README.md) | The hub on its own: running, options, tests |
 
 ## Supported entity types at a glance
@@ -82,7 +88,10 @@ make hub        # mock house: http://localhost:8390/, virtual display: http://lo
 |---|---|---|
 | **Light** (on/off + level) | `light` (brightness), `fan` (speed), `cover` (position) | toggle; set level |
 | **Switch** | `switch`, `input_boolean`, `automation`, `siren`, `humidifier`, `lock` | toggle (lock / unlock) |
-| **Sensor** | `sensor`, `binary_sensor`, `input_number`, `number`, `counter`, `input_select`, `select`, `input_text`, `text`, `input_datetime`, `person`, `device_tracker`, `weather`, `sun`, `update` | none: values and status, coloured by level |
+| **Sensor** | `sensor`, `binary_sensor`, `input_number`, `number`, `counter`, `input_select`, `select`, `input_text`, `text`, `input_datetime`, `person`, `device_tracker`, `sun`, `update` | none: values and status, coloured by level |
+| **Graph**, **Gauge** | numeric `sensor`, `input_number`, `number`, `counter` (a tile's view) | none: history line, or dial |
+| **Weather** | `weather` | none: now, and a daily forecast |
+| **Media** | `media_player` | previous, play / pause, next, volume |
 | **Climate** | `climate` | target −/+, mode |
 | **Button** | `scene`, `script`, `button`, `input_button` | run / press |
 
@@ -91,19 +100,25 @@ Details for every domain, device class and threshold:
 
 ## The hardware
 
-ESP32 touchscreen boards with an ESP32-WROOM-32, 4 MB flash, no PSRAM and a
-CH340 USB-serial chip, powered over USB. Each board family is its own build:
+ESP32 touchscreen boards: the small ones have an ESP32-WROOM-32, 4 MB flash
+and no PSRAM; the 9" has an ESP32-P4 with 32 MB of PSRAM and an ESP32-C6 for
+Wi-Fi. All have a CH340 USB-serial chip and are powered over USB. Each board
+family is its own build:
 
 | Build (`BOARD`) | Boards | Screen | Touch |
 |---|---|---|---|
 | `cyd` | ESP32-2432S028R "Cheap Yellow Display", ELEGOO E32R28T (2.8") | ILI9341 320×240 | XPT2046 resistive |
 | `st7796r` | Sunton ESP32-3248S035R (3.5"), ELEGOO / LCDwiki E32R35T (3.5") and E32R40T (4.0") | ST7796 480×320 | XPT2046 resistive |
 | `sunton35c` | Sunton ESP32-3248S035C (3.5") | ST7796 480×320 | GT911 capacitive |
+| `crowpanel_p4_9` | Elecrow CrowPanel Advanced 9" ESP32-P4 HMI (V1.0-V1.2) | EK79007 1024×600, MIPI DSI | GT911 capacitive |
 
-Bigger screens show the same 8 tiles a page, drawn bigger. ELEGOO's
+Bigger screens show the same 8 tiles a page, drawn bigger; the 9" puts four
+across, so a page of 8 fits without scrolling. The 9" builds with ESP-IDF
+rather than PlatformIO ([install](docs/install.md#2-the-firmware)). ELEGOO's
 E32N35T and E32N40T are the same boards without touch, which the firmware
 needs. Pins and quirks for each board are in
-[components/board/boards.c](components/board/boards.c).
+[components/board/boards.c](components/board/boards.c). The 9" has a
+printable wall case ([docs/enclosure.md](docs/enclosure.md)).
 
 On the 2.8" board:
 
@@ -132,6 +147,7 @@ On the 2.8" board:
 | `repository.yaml` | Makes this repository a Home Assistant add-on repository |
 | `scripts/` | Build, flash, test and install scripts |
 | `docs/` | The documentation above |
+| `enclosure/` | Printable cases (STL, STEP and the SolidCraft source) |
 | `.github/workflows` | CI (tests, firmware, add-on image) and releases |
 
 ## Building

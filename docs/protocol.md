@@ -1,4 +1,4 @@
-# Display protocol (version 1)
+# Display protocol (version 2)
 
 How a display and the hub talk. The firmware (`components/hub/hub.c`), the
 virtual display (`hub/had_hub/static/virtual.html`) and the hub
@@ -21,8 +21,15 @@ Keys are short because the display parses them on a chip with ~50 KB free.
 **hello**: the first message, always.
 
 ```json
-{"t":"hello","id":"cyd-a1b2c3","name":"home-display-a1b2c3","fw":"0.2.0","proto":1,"w":320,"h":240}
+{"t":"hello","id":"cyd-a1b2c3","name":"home-display-a1b2c3","fw":"0.6.0","proto":2,"w":320,"h":240,"board":"cyd28"}
 ```
+
+`proto` is the protocol version the firmware speaks. Version 2 (firmware
+0.6.0) adds graph, gauge, weather and media tiles, wide tiles, and the
+`hist` and `fc` messages. The hub sends a version 1 display only what it
+knows: graph, gauge, weather and media tiles become plain sensor tiles, and
+no `hist` or `fc` messages are sent. `w` and `h` are the screen size; the
+hub sends wider screens (800 pixels and up) more points per graph.
 
 `id` is fixed per device (from its MAC) and is how the hub knows which
 layout it gets. A display the hub has not seen before is added with no
@@ -45,6 +52,9 @@ connection is closed.
 | `target` | climate | temperature, clamped to min/max |
 | `mode` | climate | one of the tile's `modes` |
 | `press` | button | none |
+| `play` | media | none: play or pause |
+| `next`, `prev` | media | none: skip a track |
+| `vol` | media | the volume, 0-100 |
 
 The hub turns each action into the Home Assistant service call that fits
 the entity's domain; [entities.md](entities.md) lists them all.
@@ -91,11 +101,22 @@ Tile kinds (`k`), and what each Home Assistant domain becomes, are in
 | `light` | power symbol, on/off words, and a 0-100 slider if `dim` | `dim` |
 | `switch` | power symbol, on/off words and a switch | |
 | `sensor` | big value and unit, a line under it | |
-| `climate` | a full-width thermostat | |
+| `climate` | a thermostat, two columns wide | |
 | `button` | a symbol and a line of text; tap runs it | |
+| `graph` | a numeric sensor's history as a line, the reading on top (proto 2) | `h`: hours shown |
+| `gauge` | a numeric sensor as an arc dial with good/warn/bad bands (proto 2) | `lo`, `hi`: the range; `wn`, `bd`: the band edges, if any |
+| `weather` | now, and a forecast on a wide tile (proto 2) | |
+| `media` | title, artist, previous/play/next and volume (proto 2) | |
 
 `ic` (optional, any kind) is a hint for the corner symbol: `fan`, `cover`,
 `bell`, `lock`, `play`. Anything else, or none, is a power symbol.
+
+`w` (optional, any kind, proto 2) is how many columns the tile spans: `2`
+for a wide tile. Thermostats, graphs, weather and media are wide unless the
+tile says otherwise. On a two-column screen a wide tile is a full row.
+
+A display keeps the extra data of at most 6 graph, gauge, weather and media
+tiles; the hub refuses layouts with more.
 
 A display skips kinds it does not know, and ignores fields it does not
 know, so new kinds and fields can be added without breaking older firmware.
@@ -125,6 +146,9 @@ else is sent.
 | `val`, `unit` | sensor | already formatted text; max 11 and 7 bytes |
 | `lvl` | sensor | the hub's judgement: 0 none, 1 good, 2 warn, 3 bad |
 | `mode`, `modes`, `act`, `cur`, `tgt`, `min`, `max`, `step`, `unit` | climate | hvac mode, up to 4 modes, hvac action, temperatures |
+| `num` | sensor (numeric), graph, gauge | the reading as a number, for drawing |
+| `cond`, `hum`, `wind` | weather | HA's condition (`rainy`...), humidity %, wind as text ("14 km/h"); `val`, `unit`, `txt` as for a sensor |
+| `st`, `ti`, `ar`, `vol`, `mute` | media | player state, title (47 bytes), artist (31), volume 0-100, muted; `on` is true while playing, and `val`/`txt` carry the state and title for older firmware |
 
 The hub works `lvl` out from the sensor's device class (CO2 warns at 1000
 ppm and is bad at 1500, battery warns at 20% and is bad at 10%...) or from
@@ -145,6 +169,26 @@ scene says), or `""` for none. Sent after a layout that has scenes, and
 whenever it changes. `{"t":"active","s":"s1ea214"}`. After a `scene`, the
 display may guess the tapped scene is on; the hub corrects it if applying
 failed.
+
+**hist**: a graph tile's history. Sent after the layout, and again each
+time a new point is due (every `h` hours divided by the number of points).
+`v` holds evenly spaced points from `h` hours ago to now, oldest first:
+each is the time-weighted mean of its slice, `null` where nothing is known.
+48 points, or 96 on screens 800 pixels wide and up. The display draws the
+latest `state`'s `num` as the last point, so the line moves between `hist`
+messages.
+
+```json
+{"t":"hist","e":"sensor.living_room_temperature","h":24,"v":[19.2,19.4,null,19.9],"lo":19.2,"hi":19.9}
+```
+
+**fc**: a weather tile's forecast: up to five days of day name, Home
+Assistant's condition, and the high and low. Sent after the layout and
+every half hour.
+
+```json
+{"t":"fc","e":"weather.home","d":[{"d":"Mon","c":"rainy","hi":10,"lo":3},{"d":"Tue","c":"sunny","hi":12,"lo":4}]}
+```
 
 **note**: good news for a short message on screen, like `error` but not an
 error. `{"t":"note","msg":"Saved Evening"}`

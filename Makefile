@@ -6,11 +6,11 @@ BOARD ?= cyd
 firmware:            ## build every board, and dist/home-automation-display-<ver>-<board>.bin
 	scripts/build-firmware.sh
 
-flash:               ## build and flash over USB (BOARD=cyd|st7796r|sunton35c, PORT=/dev/cu.usbserial-110)
+flash:               ## build and flash over USB (BOARD=cyd|st7796r|sunton35c|crowpanel_p4_9, PORT=/dev/cu.usbserial-110)
 	BOARD=$(BOARD) scripts/flash.sh $(PORT)
 
 monitor:             ## the display's serial log
-	pio device monitor -e $(BOARD)
+	if [ "$(BOARD)" = crowpanel_p4_9 ]; then scripts/idf.sh monitor $(PORT); else pio device monitor -e $(BOARD); fi
 
 hub/.venv:
 	python3 -m venv hub/.venv && hub/.venv/bin/pip install -q -r hub/requirements-dev.txt

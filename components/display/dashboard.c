@@ -14,6 +14,15 @@
 // Those are the sizes at 320x240. Bigger screens scale the lot (ui.h), and
 // wide ones (the 9") put four tiles across, so a page's 8 fit without scrolling.
 //
+// Wide tiles (the hub's "w":2) take two columns: thermostats, graphs, weather
+// and media by default. On a two-column screen that is a full row.
+//
+// Graph tiles draw a sensor's history (the hub's "hist") as a line, with the
+// live reading as its last point. Gauges are a 252-degree arc with the
+// good / warn / bad bands inside it. Weather is now plus a few days of
+// forecast (the hub's "fc"), with small drawn icons. Media is title, artist,
+// previous / play-pause / next and a volume slider.
+//
 // Only the current page's tiles exist as LVGL objects; the rest of the
 // layout lives in the hub model. An LVGL timer watches the model and
 // rebuilds the page when a new layout arrives, or redraws a tile when its
@@ -43,6 +52,8 @@
 #define C_STRIP  0x1c1f23
 #define C_NOTE   0x2f5d3a
 #define C_ERROR  0x7a2a22
+#define C_CLOUD  0xc9ced6
+#define C_RAIN   0x5aa9ff
 
 typedef struct {
     int idx;                        // into hub_layout()->tiles
@@ -51,6 +62,10 @@ typedef struct {
     char entity[HUB_ENTITY_LEN];
     bool dimmable;
     lv_obj_t *card, *name, *sub, *slider, *sw, *val, *unit, *lvl, *tgt, *mode;
+    // Graph, gauge, weather and media.
+    int w;                          // the card's width
+    lv_obj_t *chart, *arc, *icon, *days, *play;
+    lv_chart_series_t *ser;
     // Thermostat: what the last state said, and a target being set here.
     float tgt_v, tmin, tmax, step;
     char modes[HUB_MAX_MODES][10];
@@ -123,6 +138,14 @@ static void set_text(lv_obj_t *l, const char *text)
     if (strcmp(lv_label_get_text(l), text)) lv_label_set_text(l, text);
 }
 
+// How wide a line of text is in a font, in pixels.
+static int text_w(const char *s, const lv_font_t *f)
+{
+    lv_point_t p;
+    lv_text_get_size(&p, s, f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    return p.x;
+}
+
 static const char *mode_name(const char *m)
 {
     return !strcmp(m, "heat") ? "Heat" : !strcmp(m, "cool") ? "Cool" : !strcmp(m, "off") ? "Off"
@@ -140,6 +163,74 @@ static const char *icon_symbol(hub_icon_t ic)
     case HUB_IC_PLAY:  return LV_SYMBOL_PLAY;
     default:           return LV_SYMBOL_POWER;
     }
+}
+
+// A card spanning `span` columns.
+static int tile_width(int span) { return span * s_tile_w + (span - 1) * s_gap; }
+
+// ---------------------------------------------------------------- weather icons
+//
+// The built-in fonts have no weather symbols, so they are drawn: a sun is a
+// circle, a cloud three, rain some short strokes under a cloud...
+
+static lv_obj_t *blob(lv_obj_t *parent, int x, int y, int w, int h, int radius, uint32_t colour)
+{
+    lv_obj_t *o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_size(o, w, h);
+    lv_obj_set_style_radius(o, radius, 0);
+    lv_obj_set_style_bg_color(o, lv_color_hex(colour), 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    return o;
+}
+
+static void cloud(lv_obj_t *c, int x, int y, int s, uint32_t colour)
+{
+    blob(c, x, y + s * 30 / 100, s * 45 / 100, s * 45 / 100, LV_RADIUS_CIRCLE, colour);
+    blob(c, x + s * 25 / 100, y + s * 10 / 100, s * 55 / 100, s * 55 / 100, LV_RADIUS_CIRCLE, colour);
+    blob(c, x + s * 55 / 100, y + s * 30 / 100, s * 45 / 100, s * 45 / 100, LV_RADIUS_CIRCLE, colour);
+    blob(c, x + s * 15 / 100, y + s * 45 / 100, s * 75 / 100, s * 30 / 100, s * 15 / 100, colour);
+}
+
+static lv_obj_t *wx_icon(lv_obj_t *parent, const char *c, int s)
+{
+    lv_obj_t *box = lv_obj_create(parent);
+    lv_obj_remove_style_all(box);
+    lv_obj_set_size(box, s, s);
+    lv_obj_remove_flag(box, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    const int q = s / 10 > 1 ? s / 10 : 1;               // a stroke
+    if (!strcmp(c, "sunny")) {
+        blob(box, s / 5, s / 5, s * 3 / 5, s * 3 / 5, LV_RADIUS_CIRCLE, C_ACCENT);
+    } else if (!strcmp(c, "clear-night")) {
+        blob(box, s / 5, s / 5, s * 3 / 5, s * 3 / 5, LV_RADIUS_CIRCLE, 0xe8e2c0);
+        blob(box, s * 2 / 5, s / 8, s * 3 / 5, s * 3 / 5, LV_RADIUS_CIRCLE, C_CARD);   // bite out a crescent
+    } else if (!strcmp(c, "partlycloudy")) {
+        blob(box, 0, 0, s * 55 / 100, s * 55 / 100, LV_RADIUS_CIRCLE, C_ACCENT);
+        cloud(box, s / 5, s / 4, s * 4 / 5, C_CLOUD);
+    } else if (!strcmp(c, "fog")) {
+        for (int i = 0; i < 3; i++) blob(box, i % 2 ? s / 5 : 0, s / 4 + i * s / 4, s * 4 / 5, q * 3 / 2, q, C_CLOUD);
+    } else if (!strcmp(c, "windy") || !strcmp(c, "windy-variant")) {
+        for (int i = 0; i < 3; i++) blob(box, 0, s / 4 + i * s / 4, s * (90 - 25 * (i % 2)) / 100, q * 3 / 2, q, C_CLOUD);
+    } else if (!strcmp(c, "exceptional") || !c[0]) {
+        lv_obj_t *l = lv_label_create(box);
+        lv_label_set_text(l, c[0] ? LV_SYMBOL_WARNING : "");
+        lv_obj_center(l);
+    } else {
+        // Everything else starts with a cloud, and what falls from it.
+        cloud(box, 0, 0, s * 9 / 10, C_CLOUD);
+        const bool rain = strstr(c, "rain") || !strcmp(c, "pouring");
+        const bool snow = strstr(c, "snow") || !strcmp(c, "hail");
+        const bool storm = strstr(c, "lightning") != NULL;
+        for (int i = 0; i < 3; i++) {
+            const int x = s / 5 + i * s / 4, y = s * 78 / 100;
+            if (storm && i == 1) blob(box, x, y - q, q * 2, s / 4, 0, C_ACCENT);
+            else if (rain) blob(box, x, y, q * 3 / 2 > 1 ? q * 3 / 2 : 2, s / 5, q, C_RAIN);
+            else if (snow) blob(box, x, y + q, q * 2, q * 2, LV_RADIUS_CIRCLE, 0xffffff);
+        }
+    }
+    return box;
 }
 
 // ---------------------------------------------------------------- taps
@@ -213,13 +304,168 @@ static void on_mode(lv_event_t *e)
     not_sent(hub_mode(u->entity, u->modes[next]));
 }
 
+static void on_prev_track(lv_event_t *e) { not_sent(hub_media(((ui_tile_t *)lv_event_get_user_data(e))->entity, "prev")); }
+static void on_next_track(lv_event_t *e) { not_sent(hub_media(((ui_tile_t *)lv_event_get_user_data(e))->entity, "next")); }
+static void on_play(lv_event_t *e)
+{
+    ui_tile_t *u = lv_event_get_user_data(e);
+    not_sent(hub_media(u->entity, "play"));
+}
+static void on_volume(lv_event_t *e)
+{
+    ui_tile_t *u = lv_event_get_user_data(e);
+    not_sent(hub_volume(u->entity, lv_slider_get_value(u->slider)));
+}
+
 // ---------------------------------------------------------------- drawing a tile's state
 
-static void update(ui_tile_t *u, const hub_tile_t *t)
+static uint32_t level_colour(int lvl, uint32_t none)
+{
+    return lvl == 1 ? C_GOOD : lvl == 2 ? C_ACCENT : lvl == 3 ? C_BAD : none;
+}
+
+static void fmt_num(char *b, size_t n, float v)
+{
+    if (fabsf(v) >= 100) snprintf(b, n, "%.0f", (double)v);
+    else snprintf(b, n, "%.1f", (double)v);
+}
+
+// The history, and the live reading as its last point.
+static void update_graph(ui_tile_t *u, const hub_tile_t *t, const hub_extra_t *X)
+{
+    char b[48], lo_s[12], hi_s[12];
+    const char *val = t->ok ? t->val : "--", *unit = t->ok ? t->unit : "";
+    set_text(u->val, val);
+    lv_obj_set_style_text_color(u->val, lv_color_hex(level_colour(t->lvl, 0xffffff)), 0);
+    set_text(u->unit, unit);
+    // The reading and its unit at the top right, sized from the text so they
+    // never run off the card; the name has what is left. On a narrow card the
+    // reading drops a font size rather than squeeze the name to nothing.
+    const int iw = u->w - 2 * PX(8), gap = PX(3);
+    const int uw = unit[0] ? text_w(unit, UI.small) + gap : 0;
+    const lv_font_t *vf = UI.mid;
+    if (iw - uw - text_w(val, vf) < iw * 2 / 5) vf = UI.body;
+    const int vw = text_w(val, vf);
+    const int lh_v = lv_font_get_line_height(vf), lh_s = lv_font_get_line_height(UI.small);
+    const int base = lv_font_get_line_height(UI.mid) - PX(2);       // where the small text sits
+    lv_obj_set_style_text_font(u->val, vf, 0);
+    lv_obj_set_pos(u->val, iw - uw - vw, base - lh_v);
+    lv_obj_set_pos(u->unit, iw - uw + gap, base - lh_s);
+    lv_obj_set_pos(u->name, 0, base - lh_s);
+    lv_obj_set_width(u->name, iw - uw - vw - PX(8) > PX(20) ? iw - uw - vw - PX(8) : PX(20));
+    const int n = X ? X->graph.n : 0;
+    float lo = INFINITY, hi = -INFINITY;
+    for (int i = 0; i < n; i++) {
+        float v = (i == n - 1 && t->ok && !isnan(t->num)) ? t->num : X->graph.v[i];
+        if (isnan(v)) continue;
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+    }
+    if (!n || lo > hi) {
+        set_text(u->lvl, "no history yet");
+        lv_chart_set_point_count(u->chart, 2);
+        lv_chart_set_all_value(u->chart, u->ser, LV_CHART_POINT_NONE);
+        return;
+    }
+    const int h = X->graph.hours;
+    fmt_num(lo_s, sizeof(lo_s), lo);
+    fmt_num(hi_s, sizeof(hi_s), hi);
+    if (h < 48) snprintf(b, sizeof(b), "%s - %s  %dh", lo_s, hi_s, h);
+    else snprintf(b, sizeof(b), "%s - %s  %dd", lo_s, hi_s, h / 24);
+    set_text(u->lvl, b);
+    // Hundredths, so a temperature's tenths still make a smooth line.
+    const float pad = (hi - lo) * 0.1f > 0.05f ? (hi - lo) * 0.1f : 0.5f;
+    lv_chart_set_range(u->chart, LV_CHART_AXIS_PRIMARY_Y, (int32_t)floorf((lo - pad) * 100), (int32_t)ceilf((hi + pad) * 100));
+    lv_chart_set_point_count(u->chart, n);
+    for (int i = 0; i < n; i++) {
+        float v = (i == n - 1 && t->ok && !isnan(t->num)) ? t->num : X->graph.v[i];
+        lv_chart_set_value_by_id(u->chart, u->ser, i, isnan(v) ? LV_CHART_POINT_NONE : (int32_t)lroundf(v * 100));
+    }
+    lv_chart_refresh(u->chart);
+}
+
+static void update_gauge(ui_tile_t *u, const hub_tile_t *t, const hub_extra_t *X)
+{
+    const char *val = t->ok ? t->val : "--", *unit = t->ok ? t->unit : "";
+    set_text(u->val, val);
+    set_text(u->unit, unit);
+    // The biggest font whose reading, with the unit under it, fits inside the ring.
+    const int r_in = lv_obj_get_style_width(u->arc, 0) / 2 - PX(8);
+    const int lh_s = unit[0] ? lv_font_get_line_height(UI.small) : 0;
+    const lv_font_t *fonts[] = { UI.mid, UI.body, UI.small }, *vf = UI.small;
+    for (int i = 0; i < 3; i++) {
+        if (text_w(val, fonts[i]) <= r_in * 17 / 10 && lv_font_get_line_height(fonts[i]) + lh_s <= r_in * 19 / 10) {
+            vf = fonts[i];
+            break;
+        }
+    }
+    lv_obj_set_style_text_font(u->val, vf, 0);
+    lv_obj_align(u->val, LV_ALIGN_CENTER, 0, -lh_s / 2);
+    lv_obj_align(u->unit, LV_ALIGN_CENTER, 0, lv_font_get_line_height(vf) / 2);
+    const float lo = X ? X->gauge.lo : 0, hi = X ? X->gauge.hi : 100;
+    float f = (t->ok && !isnan(t->num)) ? (t->num - lo) / (hi - lo) : 0;
+    f = f < 0 ? 0 : f > 1 ? 1 : f;
+    lv_arc_set_value(u->arc, (int32_t)(f * 1000));
+    lv_obj_set_style_arc_color(u->arc, lv_color_hex(level_colour(t->lvl, C_ACCENT)), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_opa(u->arc, t->ok && !isnan(t->num) ? LV_OPA_COVER : LV_OPA_TRANSP, LV_PART_INDICATOR);
+}
+
+static void update_weather(ui_tile_t *u, const hub_tile_t *t, const hub_extra_t *X)
+{
+    char b[48];
+    if (t->ok) snprintf(b, sizeof(b), "%s%s%s", t->val, t->unit[0] ? " " : "", t->unit);
+    set_text(u->val, t->ok ? b : "--");
+    if (t->ok && t->hum >= 0) snprintf(b, sizeof(b), "%s  %d%%", t->txt, t->hum);
+    else snprintf(b, sizeof(b), "%s", t->ok ? t->txt : "unavailable");
+    set_text(u->lvl, b);
+    // Icons and days are cheap to rebuild, and change rarely.
+    lv_obj_clean(u->icon);
+    if (t->ok) lv_obj_center(wx_icon(u->icon, t->cond, lv_obj_get_height(u->icon)));
+    if (!u->days) return;
+    lv_obj_clean(u->days);
+    const int want = UI.cols >= 4 ? 3 : 5;
+    for (int i = 0; X && i < X->weather.nd && i < want; i++) {
+        const hub_day_t *D = &X->weather.day[i];
+        lv_obj_t *col = lv_obj_create(u->days);
+        lv_obj_remove_style_all(col);
+        lv_obj_set_size(col, LV_SIZE_CONTENT, LV_PCT(100));
+        lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(col, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_remove_flag(col, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_label_set_text(label(col, &st_small, NULL), D->d);
+        wx_icon(col, D->c, PX(20));
+        if (!isnan(D->hi) && !isnan(D->lo)) snprintf(b, sizeof(b), "%.0f° %.0f°", (double)D->hi, (double)D->lo);
+        else if (!isnan(D->hi)) snprintf(b, sizeof(b), "%.0f°", (double)D->hi);
+        else b[0] = 0;
+        lv_obj_t *temps = label(col, &st_small, NULL);
+        lv_obj_set_style_text_color(temps, lv_color_hex(0xf0f0f0), 0);
+        lv_label_set_text(temps, b);
+    }
+}
+
+static void update_media(ui_tile_t *u, const hub_tile_t *t, const hub_extra_t *X)
+{
+    const char *title = X && X->media.ti[0] ? X->media.ti : t->val;
+    set_text(u->val, t->ok ? title : "unavailable");
+    set_text(u->lvl, t->ok && X ? X->media.ar : "");
+    set_text(lv_obj_get_child(u->play, 0), t->ok && t->on ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+    if (t->vol >= 0) {
+        lv_obj_remove_flag(u->slider, LV_OBJ_FLAG_HIDDEN);
+        if (!lv_obj_has_state(u->slider, LV_STATE_PRESSED)) lv_slider_set_value(u->slider, t->vol, LV_ANIM_OFF);
+    } else {
+        lv_obj_add_flag(u->slider, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void update(ui_tile_t *u, const hub_tile_t *t, const hub_extra_t *X)
 {
     char b[32];
     lv_obj_set_style_opa(u->card, t->ok ? LV_OPA_COVER : LV_OPA_50, 0);
     switch (u->kind) {
+    case HUB_GRAPH:   update_graph(u, t, X); break;
+    case HUB_GAUGE:   update_gauge(u, t, X); break;
+    case HUB_WEATHER: update_weather(u, t, X); break;
+    case HUB_MEDIA:   update_media(u, t, X); break;
     case HUB_LIGHT:
     case HUB_SWITCH:
         lv_obj_set_style_bg_color(u->card, lv_color_hex(t->ok && t->on ? C_CARD_ON : C_CARD), 0);
@@ -290,20 +536,22 @@ static void update(ui_tile_t *u, const hub_tile_t *t)
 
 // ---------------------------------------------------------------- building a page
 
-static void build_tile(ui_tile_t *u, const hub_tile_t *t)
+static void build_tile(ui_tile_t *u, const hub_tile_t *t, const hub_extra_t *X)
 {
     u->kind = t->kind;
     u->dimmable = t->dimmable;
     snprintf(u->entity, sizeof(u->entity), "%s", t->entity);
+    u->w = tile_width(t->span);
+    const int inner_w = u->w - 2 * PX(8), inner_h = s_tile_h - 2 * PX(8);
     u->card = lv_obj_create(s_grid);
     lv_obj_add_style(u->card, &st_card, 0);
-    lv_obj_set_size(u->card, t->kind == HUB_CLIMATE ? UI.w - 2 * s_gap : s_tile_w, s_tile_h);
+    lv_obj_set_size(u->card, u->w, s_tile_h);
     lv_obj_remove_flag(u->card, LV_OBJ_FLAG_SCROLLABLE);
     u->name = label(u->card, t->kind == HUB_LIGHT || t->kind == HUB_SWITCH || t->kind == HUB_BUTTON
                              ? &st_name : &st_small, NULL);
     lv_label_set_text(u->name, t->name);
     lv_label_set_long_mode(u->name, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(u->name, t->kind == HUB_CLIMATE ? PX(140) : s_tile_w - PX(40));
+    lv_obj_set_width(u->name, t->kind == HUB_CLIMATE ? u->w / 2 - PX(30) : u->w - PX(40));
 
     switch (t->kind) {
     case HUB_LIGHT:
@@ -359,27 +607,171 @@ static void build_tile(ui_tile_t *u, const hub_tile_t *t)
         // The controls keep to the right edge, however wide the row is:
         // [-] 20.5° [+] on top, the mode button under them.
         // Buttons fit the tile's height: shorter tiles (a scene strip) get shorter buttons.
-        const int inner = s_tile_h - 2 * PX(8);
+        const int inner = inner_h;
         const int btn_h = PX(38) < inner * 55 / 100 ? PX(38) : inner * 55 / 100;
         const int mode_h = PX(32) < inner - btn_h - PX(3) ? PX(32) : inner - btn_h - PX(3);
+        // Narrower in half a row (the 9"): keep room on the left for the reading.
+        const bool narrow = u->w < PX(280);
+        const int btn_w = narrow ? PX(30) : PX(40), tgt_w = narrow ? PX(50) : PX(62);
         lv_obj_t *plus = flat_button(u->card, LV_SYMBOL_PLUS, on_plus, u);
-        lv_obj_set_size(plus, PX(40), btn_h);
+        lv_obj_set_size(plus, btn_w, btn_h);
         lv_obj_align(plus, LV_ALIGN_TOP_RIGHT, 0, 0);
         u->tgt = label(u->card, NULL, UI.mid);
-        lv_obj_set_width(u->tgt, PX(62));
+        lv_obj_set_width(u->tgt, tgt_w);
         lv_obj_set_style_text_align(u->tgt, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_align(u->tgt, LV_ALIGN_TOP_RIGHT, -PX(40), (btn_h - lv_font_get_line_height(UI.mid)) / 2);
+        lv_obj_align(u->tgt, LV_ALIGN_TOP_RIGHT, -btn_w, (btn_h - lv_font_get_line_height(UI.mid)) / 2);
         lv_obj_t *minus = flat_button(u->card, LV_SYMBOL_MINUS, on_minus, u);
-        lv_obj_set_size(minus, PX(40), btn_h);
-        lv_obj_align(minus, LV_ALIGN_TOP_RIGHT, -PX(102), 0);
+        lv_obj_set_size(minus, btn_w, btn_h);
+        lv_obj_align(minus, LV_ALIGN_TOP_RIGHT, -btn_w - tgt_w, 0);
         u->mode = flat_button(u->card, "--", on_mode, u);
-        lv_obj_set_size(u->mode, PX(142), mode_h);
+        lv_obj_set_size(u->mode, 2 * btn_w + tgt_w, mode_h);
         lv_obj_align(u->mode, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+        break;
+    }
+    case HUB_GRAPH: {
+        // Name and reading on top (placed in update_graph, from the text),
+        // the line under them, the range at the bottom.
+        u->val = label(u->card, NULL, UI.mid);
+        u->unit = label(u->card, &st_small, NULL);
+        u->lvl = label(u->card, &st_small, NULL);
+        lv_obj_set_width(u->lvl, inner_w);
+        lv_label_set_long_mode(u->lvl, LV_LABEL_LONG_DOT);
+        lv_obj_align(u->lvl, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+        const int top = lv_font_get_line_height(UI.mid);
+        const int bottom = lv_font_get_line_height(UI.small);
+        u->chart = lv_chart_create(u->card);
+        lv_obj_set_size(u->chart, inner_w, inner_h - top - bottom - PX(2));
+        lv_obj_set_pos(u->chart, 0, top);
+        lv_chart_set_type(u->chart, LV_CHART_TYPE_LINE);
+        lv_chart_set_div_line_count(u->chart, 0, 0);
+        lv_obj_set_style_bg_opa(u->chart, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(u->chart, 0, 0);
+        lv_obj_set_style_pad_all(u->chart, PX(2), 0);
+        lv_obj_set_style_line_width(u->chart, PX(2) > 2 ? PX(2) : 2, LV_PART_ITEMS);
+        lv_obj_set_style_size(u->chart, 0, 0, LV_PART_INDICATOR);      // no dots on the points
+        lv_obj_remove_flag(u->chart, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        u->ser = lv_chart_add_series(u->chart, lv_color_hex(C_ACCENT), LV_CHART_AXIS_PRIMARY_Y);
+        break;
+    }
+    case HUB_GAUGE: {
+        // 252 degrees, open at the bottom: from lower left, over the top, to
+        // lower right. Its ends are 0.59 r below the centre, so what shows is
+        // about 0.8 of its width tall: size it to the space under the name
+        // and let the empty bottom of its box hang into the card's padding.
+        const int name_h = lv_font_get_line_height(UI.small) + PX(2);
+        int d = (inner_h - name_h) * 5 / 4;
+        if (d > inner_w) d = inner_w;
+        u->arc = lv_arc_create(u->card);
+        lv_obj_set_size(u->arc, d, d);
+        lv_obj_align(u->arc, LV_ALIGN_TOP_MID, 0, name_h);
+        lv_arc_set_rotation(u->arc, 144);
+        lv_arc_set_bg_angles(u->arc, 0, 252);
+        lv_arc_set_range(u->arc, 0, 1000);
+        lv_obj_remove_style(u->arc, NULL, LV_PART_KNOB);
+        lv_obj_remove_flag(u->arc, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_arc_width(u->arc, PX(8), LV_PART_MAIN);
+        lv_obj_set_style_arc_width(u->arc, PX(8), LV_PART_INDICATOR);
+        lv_obj_set_style_arc_color(u->arc, lv_color_hex(C_BTN), LV_PART_MAIN);
+        lv_obj_set_style_arc_rounded(u->arc, false, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_rounded(u->arc, false, LV_PART_MAIN);
+        // The bands, a thin line on the ring's outer edge: good / warn / bad
+        // (or the other way round when lower is worse, like a battery). On the
+        // rim rather than inside it, so they leave the middle to the reading.
+        if (X && !isnan(X->gauge.wn) && !isnan(X->gauge.bd)) {
+            const float lo = X->gauge.lo, span = X->gauge.hi - X->gauge.lo;
+            float a = (X->gauge.wn - lo) / span, b = (X->gauge.bd - lo) / span;
+            a = a < 0 ? 0 : a > 1 ? 1 : a;
+            b = b < 0 ? 0 : b > 1 ? 1 : b;
+            const bool up = X->gauge.wn < X->gauge.bd;
+            const float edges[4] = { 0, up ? a : b, up ? b : a, 1 };
+            const uint32_t colours[3] = { up ? C_GOOD : C_BAD, C_ACCENT, up ? C_BAD : C_GOOD };
+            for (int i = 0; i < 3; i++) {
+                if (edges[i + 1] <= edges[i]) continue;
+                lv_obj_t *band = lv_arc_create(u->card);
+                lv_obj_set_size(band, d, d);
+                lv_obj_align_to(band, u->arc, LV_ALIGN_CENTER, 0, 0);
+                lv_arc_set_rotation(band, 144);
+                lv_arc_set_bg_angles(band, (int)(edges[i] * 252), (int)(edges[i + 1] * 252));
+                lv_obj_remove_style(band, NULL, LV_PART_KNOB);
+                lv_obj_remove_flag(band, LV_OBJ_FLAG_CLICKABLE);
+                lv_obj_set_style_arc_width(band, PX(3), LV_PART_MAIN);
+                lv_obj_set_style_arc_rounded(band, false, LV_PART_MAIN);
+                lv_obj_set_style_arc_color(band, lv_color_hex(colours[i]), LV_PART_MAIN);
+                lv_obj_set_style_arc_opa(band, LV_OPA_60, LV_PART_MAIN);
+                lv_obj_set_style_arc_opa(band, LV_OPA_TRANSP, LV_PART_INDICATOR);
+            }
+        }
+        u->val = label(u->arc, NULL, UI.mid);
+        lv_obj_center(u->val);
+        u->unit = label(u->arc, &st_small, NULL);
+        break;
+    }
+    case HUB_WEATHER: {
+        // Now on the left; on a wide tile, the next days on the right.
+        const int left = t->span > 1 ? inner_w * 42 / 100 : inner_w;
+        lv_obj_set_width(u->name, left);
+        const int ic = lv_font_get_line_height(UI.mid) * 5 / 4;
+        u->icon = lv_obj_create(u->card);
+        lv_obj_remove_style_all(u->icon);
+        lv_obj_set_size(u->icon, ic, ic);
+        lv_obj_set_pos(u->icon, 0, lv_font_get_line_height(UI.small));
+        lv_obj_remove_flag(u->icon, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        u->val = label(u->card, NULL, UI.mid);
+        lv_obj_align(u->val, LV_ALIGN_BOTTOM_LEFT, 0, -lv_font_get_line_height(UI.small));
+        u->lvl = label(u->card, &st_small, NULL);
+        lv_obj_set_width(u->lvl, left);
+        lv_label_set_long_mode(u->lvl, LV_LABEL_LONG_DOT);
+        lv_obj_align(u->lvl, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+        if (t->span > 1) {
+            u->days = lv_obj_create(u->card);
+            lv_obj_remove_style_all(u->days);
+            lv_obj_set_size(u->days, inner_w - left, inner_h);
+            lv_obj_align(u->days, LV_ALIGN_TOP_RIGHT, 0, 0);
+            lv_obj_set_flex_flow(u->days, LV_FLEX_FLOW_ROW);
+            lv_obj_set_flex_align(u->days, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+            lv_obj_remove_flag(u->days, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        }
+        break;
+    }
+    case HUB_MEDIA: {
+        // Name, title, artist; then previous / play / next and the volume.
+        u->val = label(u->card, &st_name, NULL);
+        lv_obj_set_width(u->val, inner_w);
+        lv_label_set_long_mode(u->val, LV_LABEL_LONG_DOT);
+        lv_obj_align(u->val, LV_ALIGN_TOP_LEFT, 0, lv_font_get_line_height(UI.small));
+        u->lvl = label(u->card, &st_small, NULL);
+        lv_obj_set_width(u->lvl, inner_w);
+        lv_label_set_long_mode(u->lvl, LV_LABEL_LONG_DOT);
+        lv_obj_align(u->lvl, LV_ALIGN_TOP_LEFT, 0, lv_font_get_line_height(UI.small) + lv_font_get_line_height(UI.body));
+        const int bh = PX(28) < inner_h / 3 ? PX(28) : inner_h / 3, bw = PX(34);
+        lv_obj_t *row = lv_obj_create(u->card);
+        lv_obj_remove_style_all(row);
+        lv_obj_set_size(row, inner_w, bh);
+        lv_obj_align(row, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(row, PX(6), 0);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_size(flat_button(row, LV_SYMBOL_PREV, on_prev_track, u), bw, bh);
+        u->play = flat_button(row, LV_SYMBOL_PLAY, on_play, u);
+        lv_obj_set_size(u->play, bw, bh);
+        lv_obj_set_style_bg_color(u->play, lv_color_hex(C_ACCENT), 0);
+        lv_obj_set_style_text_color(lv_obj_get_child(u->play, 0), lv_color_hex(C_BG), 0);
+        lv_obj_set_size(flat_button(row, LV_SYMBOL_NEXT, on_next_track, u), bw, bh);
+        u->slider = lv_slider_create(row);
+        lv_slider_set_range(u->slider, 0, 100);
+        lv_obj_set_height(u->slider, PX(8));
+        lv_obj_set_flex_grow(u->slider, 1);
+        lv_obj_set_style_margin_hor(u->slider, PX(8), 0);
+        lv_obj_set_ext_click_area(u->slider, PX(12));
+        lv_obj_set_style_bg_color(u->slider, lv_color_hex(C_ACCENT), LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(u->slider, lv_color_hex(0xffffff), LV_PART_KNOB);
+        lv_obj_add_event_cb(u->slider, on_volume, LV_EVENT_RELEASED, u);
         break;
     }
     }
     u->seq = t->seq;
-    update(u, t);
+    update(u, t, X);
 }
 
 static void clear_page(void)
@@ -481,7 +873,7 @@ static void build_page(const hub_layout_t *L)
         for (int i = 0; i < L->ntiles && s_nui < PER_PAGE; i++) {
             if (L->tiles[i].page != s_page) continue;
             s_ui[s_nui].idx = i;
-            build_tile(&s_ui[s_nui++], &L->tiles[i]);
+            build_tile(&s_ui[s_nui++], &L->tiles[i], L->tiles[i].extra >= 0 ? &L->extra[L->tiles[i].extra] : NULL);
         }
         if (!s_nui) {
             s_msg = label(s_grid, &st_small, NULL);
@@ -544,7 +936,10 @@ static void watch(lv_timer_t *timer)
     }
     for (int i = 0; i < s_nui; i++) {
         const hub_tile_t *t = &L->tiles[s_ui[i].idx];
-        if (t->seq != s_ui[i].seq) { s_ui[i].seq = t->seq; update(&s_ui[i], t); }
+        if (t->seq != s_ui[i].seq) {
+            s_ui[i].seq = t->seq;
+            update(&s_ui[i], t, t->extra >= 0 ? &L->extra[t->extra] : NULL);
+        }
     }
     if (s_msg && L->npages == 0) {
         char b[112];

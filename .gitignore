@@ -16,3 +16,11 @@ hub-data/
 
 .env
 dist/
+
+# The ESP32-P4 build (idf.py, scripts/idf.sh)
+build-crowpanel_p4_9/
+
+# Other ESP-IDF build output and generated per-board sdkconfigs
+build-p4/
+sdkconfig.crowpanel_p4_9
+sdkconfig.crowpanel_p4_9.old
