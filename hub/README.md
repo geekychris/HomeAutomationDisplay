@@ -68,11 +68,12 @@ registries, service calls, reconnects), and checks the admin guard.
 | File | What |
 |---|---|
 | `had_hub/entities.py` | HA entity → tile and state message; display action → HA service call. All domain knowledge |
-| `had_hub/backends/base.py` | What a backend provides: states, change events, service calls, status |
+| `had_hub/backends/base.py` | What a backend provides: states, change events, service calls, history, forecasts, status |
 | `had_hub/backends/homeassistant.py` | Home Assistant over its WebSocket API |
 | `had_hub/backends/mock.py` | The mock house |
 | `had_hub/registry.py` | Displays, their pages of tiles and scene strips, and the scene library, saved as JSON |
 | `had_hub/scenes.py` | Scenes: capture, match ("is it on?") and apply |
+| `had_hub/widgets.py` | Graph history (resampling), forecasts and gauge ranges for the richer tiles |
 | `had_hub/server.py` | The display WebSocket, the admin API, the admin guard, mDNS |
 | `had_hub/__main__.py` | Command line, and add-on options |
 | `had_hub/static/` | The admin page and the virtual display |

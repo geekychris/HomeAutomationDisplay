@@ -34,13 +34,24 @@ static httpd_handle_t s_httpd;
 const char *netcfg_hostname(void) { return s_hostname; }
 httpd_handle_t netcfg_httpd(void) { return s_httpd; }
 
+void netcfg_mac(uint8_t mac[6])
+{
+#if CONFIG_IDF_TARGET_ESP32P4
+    // The P4 has no WiFi radio of its own (the C6 beside it does), so it has
+    // no station MAC to read: use the chip's factory MAC.
+    esp_efuse_mac_get_default(mac);
+#else
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+#endif
+}
+
 // Each display needs its own name on the network, or several of them would
 // fight over one mDNS name: "home-display-a1b2c3", from the MAC.
 static void make_hostname(void)
 {
 #ifdef CONFIG_HAD_HOSTNAME_ADD_MAC
     uint8_t mac[6];
-    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    netcfg_mac(mac);
     snprintf(s_hostname, sizeof(s_hostname), "%.25s-%02x%02x%02x", CONFIG_HAD_HOSTNAME, mac[3], mac[4], mac[5]);
 #else
     snprintf(s_hostname, sizeof(s_hostname), "%s", CONFIG_HAD_HOSTNAME);

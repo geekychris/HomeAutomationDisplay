@@ -12,84 +12,127 @@
 body { margin: 0; min-height: 100vh; background: var(--page); color: var(--page-ink); font: 14px/1.4 system-ui, sans-serif;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 16px; }
 .frame { background: var(--frame); padding: 18px 26px; border-radius: 14px; box-shadow: 0 10px 30px rgb(0 0 0 / .25); }
-.scaler { width: calc(320px * var(--s)); height: calc(240px * var(--s)); --s: 2; }
+.scaler { width: calc(var(--sw) * var(--s)); height: calc(240px * var(--s)); --s: 2; --sw: 320px; }
 @media (max-width: 760px) { .scaler { --s: 1; } }
+@media (max-width: 960px) { .scaler.big { --s: 1.5; } }
+@media (max-width: 700px) { .scaler.big { --s: 0.85; } }
+/* The 9": 1024x600 is the 320x240 design scaled 2.5x, four tiles across. */
+.scaler.big { --sw: 409.6px; }
 footer { font-size: 12px; color: var(--page-muted); }
 footer a { color: inherit; }
-#screen { width: 320px; height: 240px; transform: scale(var(--s)); transform-origin: 0 0; overflow: hidden; position: relative;
-  background: #15171a; color: #f0f0f0; font: 14px/1.2 Montserrat, system-ui, sans-serif; user-select: none; }
+#screen { --tw: 151px; --th: 99px; --f-small: 12px; --f-body: 14px; --f-mid: 20px; --f-big: 28px; width: var(--sw); height: 240px; transform: scale(var(--s)); transform-origin: 0 0; overflow: hidden; position: relative;
+  background: #15171a; color: #f0f0f0; font: var(--f-body)/1.2 Montserrat, system-ui, sans-serif; user-select: none; }
 .bar { height: 30px; display: flex; align-items: center; gap: 4px; padding: 0 6px; background: #22262b; }
-.bar button { background: none; border: 0; color: #f5a623; font-size: 18px; width: 26px; height: 26px; cursor: pointer; padding: 0; }
+.bar button { background: none; border: 0; color: #f5a623; font-size: var(--f-mid); width: 26px; height: 26px; cursor: pointer; padding: 0; }
 .bar button:disabled { color: transparent; }
 .bar .title { flex: 1; text-align: center; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.bar .clock { font-variant-numeric: tabular-nums; color: #bbb; font-size: 12px; }
+.bar .clock { font-variant-numeric: tabular-nums; color: #bbb; font-size: var(--f-small); }
 .bar .net { width: 8px; height: 8px; border-radius: 50%; background: #c0392b; margin-left: 4px; }
 .bar .net.ok { background: #3fb950; }
 .grid { height: 210px; overflow-y: auto; display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; align-content: flex-start; scrollbar-width: none; }
 .msg { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; text-align: center; color: #aaa; white-space: pre-line; padding: 10px; }
-.tile { width: 151px; height: 99px; border-radius: 8px; background: #2a2f35; padding: 8px; position: relative; cursor: pointer; display: flex; flex-direction: column; }
-.tile.wide { width: 308px; }
+/* The firmware's fonts there are 24/28/36/48 px on a 2.5x screen. */
+.big #screen { --tw: 94.4px; --th: 96px; --f-small: 9.6px; --f-body: 11.2px; --f-mid: 14.4px; --f-big: 19.2px; }
+.tile { width: var(--tw); height: var(--th); border-radius: 8px; background: #2a2f35; padding: 8px; position: relative; cursor: pointer; display: flex; flex-direction: column; }
+.tile.wide { width: calc(var(--tw) * 2 + 6px); }
 .tile.on { background: #5a4313; }
 .tile.button.flash { background: #8a6a1a; }
 .tile.na { opacity: .45; }
 .tile .name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 22px; }
-.tile .sub { font-size: 12px; color: #bbb; margin-top: 2px; }
+.tile .sub { font-size: var(--f-small); color: #bbb; margin-top: 2px; }
 .tile .pwr { position: absolute; top: 7px; right: 8px; color: #888; }
 .tile.on .pwr { color: #f5a623; }
-.tile input[type=range] { position: absolute; left: 10px; right: 10px; bottom: 10px; width: 131px; accent-color: #f5a623; }
+.tile input[type=range] { position: absolute; left: 10px; right: 10px; bottom: 10px; width: calc(100% - 20px); accent-color: #f5a623; }
 .sw { position: absolute; right: 10px; bottom: 10px; width: 50px; height: 26px; border-radius: 13px; background: #555; }
 .sw::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #ddd; transition: left .15s; }
 .tile.on .sw { background: #f5a623; } .tile.on .sw::after { left: 27px; }
-.sensor .name { font-size: 12px; color: #bbb; font-weight: 400; padding: 0; }
-.sensor .v { font-size: 28px; font-weight: 600; margin-top: 8px; }
-.sensor .u { font-size: 14px; color: #bbb; margin-left: 3px; font-weight: 400; }
-.sensor .lv { font-size: 12px; margin-top: 2px; }
+.sensor .name { font-size: var(--f-small); color: #bbb; font-weight: 400; padding: 0; }
+.sensor .v { font-size: var(--f-big); font-weight: 600; margin-top: 8px; }
+.sensor .u { font-size: var(--f-body); color: #bbb; margin-left: 3px; font-weight: 400; }
+.sensor .lv { font-size: var(--f-small); margin-top: 2px; }
 .l1 { color: #3fb950; } .l2 { color: #f5a623; } .l3 { color: #ef5350; }
 .climate { flex-direction: row; cursor: default; }
 .climate .left { flex: 1; }
-.climate .left .name { font-size: 12px; color: #bbb; font-weight: 400; }
-.climate .cur { font-size: 28px; font-weight: 600; margin-top: 6px; }
-.climate .act { font-size: 12px; color: #bbb; }
+.climate .left .name { font-size: var(--f-small); color: #bbb; font-weight: 400; }
+.climate .cur { font-size: var(--f-big); font-weight: 600; margin-top: 6px; }
+.climate .act { font-size: var(--f-small); color: #bbb; }
 .climate .act.heating { color: #f5a623; }
 .climate .right { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 150px; }
 .climate .set { display: flex; align-items: center; gap: 6px; }
 .climate .set button, .climate .mode { background: #3a4048; color: #fff; border: 0; border-radius: 6px; font: inherit; cursor: pointer; }
-.climate .set button { width: 36px; height: 36px; font-size: 20px; }
-.climate .tgt { font-size: 20px; width: 62px; text-align: center; font-variant-numeric: tabular-nums; }
+.climate .set button { width: 36px; height: 36px; font-size: var(--f-mid); }
+.climate .tgt { font-size: var(--f-mid); width: 62px; text-align: center; font-variant-numeric: tabular-nums; }
 .climate .mode { width: 120px; height: 28px; }
 .climate .mode.heat { background: #8a5a12; }
+/* Graph, gauge, weather and media tiles (protocol 2). */
+.graph, .gauge, .weather, .media { cursor: default; }
+.graph .name, .gauge .name, .weather .name, .media .name { font-size: var(--f-small); color: #bbb; font-weight: 400; }
+.graph .top { display: flex; align-items: baseline; gap: 6px; }
+.graph .v { font-size: var(--f-mid); font-weight: 600; }
+.graph .u, .graph .rng { font-size: calc(var(--f-small) * .92); color: #bbb; }
+.graph .rng { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.graph .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto; }
+.graph .v, .graph .u { flex: none; }
+.graph svg { flex: 1 1 0; width: 100%; height: 0; min-height: 0; margin: 2px 0; }
+.gauge { align-items: center; }
+.gauge .name { align-self: stretch; }
+.gauge svg { flex: 1 1 0; height: 0; min-height: 0; width: 100%; }
+.weather { flex-direction: row; gap: 8px; }
+.weather .now { display: flex; flex-direction: column; min-width: 92px; }
+.weather .ic { font-size: var(--f-big); line-height: 1; margin-top: 2px; }
+.weather .t { font-size: var(--f-mid); font-weight: 600; }
+.weather .w { font-size: calc(var(--f-small) * .92); color: #bbb; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.weather .now { min-width: 0; flex: 0 1 40%; }
+.weather .days { flex: 1; display: flex; justify-content: space-around; align-items: stretch; gap: 2px; }
+.weather .day { display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: calc(var(--f-small) * .92); color: #bbb; gap: 2px; }
+.weather .day .ic { font-size: var(--f-mid); }
+.weather .day b { color: #f0f0f0; font-weight: 600; }
+.media .ti { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.media .ar { font-size: var(--f-small); color: #bbb; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.media .row { display: flex; align-items: center; gap: 6px; margin-top: auto; }
+.media .row button { width: 34px; height: 28px; border: 0; border-radius: 6px; background: #3a4048; color: #fff; font: inherit; cursor: pointer; }
+.media .row button.play { background: #f5a623; color: #15171a; }
+.media input[type=range] { position: static; flex: 1; width: auto; min-width: 0; }
+/* Half a row on the 9": the thermostat's controls get narrower. */
+.big .climate .right { width: auto; flex: none; gap: 4px; }
+.big .climate .set button { width: 28px; height: 28px; font-size: var(--f-mid); }
+.big .climate .tgt { width: 46px; }
+.big .climate .mode { width: 100%; height: 24px; }
 .overlay { position: absolute; inset: 0; background: rgb(10 10 10 / .92); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; }
-.overlay .big { font-size: 28px; font-weight: 700; color: #f5a623; }
-.toast { position: absolute; left: 10px; right: 10px; bottom: 8px; background: #7a2a22; padding: 6px 8px; border-radius: 6px; font-size: 12px; }
+.overlay .big { font-size: var(--f-big); font-weight: 700; color: #f5a623; }
+.toast { position: absolute; left: 10px; right: 10px; bottom: 8px; background: #7a2a22; padding: 6px 8px; border-radius: 6px; font-size: var(--f-small); }
 .toast.note { background: #2f5d3a; }
 /* The scene strip: 30 px along the bottom when the layout has scenes. Tiles
    then shrink to 81 px so two rows still fit. */
 #screen.has-strip .grid { height: 180px; }
-#screen.has-strip .tile { height: 81px; }
+#screen.has-strip { --th: 81px; }
+.big #screen.has-strip { --th: 81px; }
 #screen.has-strip .climate .set button { width: 34px; height: 34px; }
 #screen.has-strip .climate .mode { height: 24px; }
 #screen.has-strip .toast { bottom: 38px; }
 .strip { height: 30px; display: flex; gap: 6px; padding: 3px 6px; overflow-x: auto; scrollbar-width: none; background: #1c1f23; }
 .strip .chip { flex: none; height: 24px; padding: 0 12px; border-radius: 12px; border: 0; background: #3a4048; color: #f0f0f0;
-  font: 14px Montserrat, system-ui, sans-serif; cursor: pointer; white-space: nowrap; }
+  font: var(--f-body) Montserrat, system-ui, sans-serif; cursor: pointer; white-space: nowrap; }
 .strip .chip.on { background: #f5a623; color: #15171a; font-weight: 600; }
 .strip .chip.held { outline: 2px solid #f5a623; }
 .confirm { position: absolute; inset: 0; background: rgb(10 10 10 / .85); display: flex; align-items: center; justify-content: center; }
 .confirm .box { width: 270px; background: #2a2f35; border-radius: 8px; padding: 12px; text-align: center; }
 .confirm .q { font-weight: 600; margin-bottom: 4px; }
-.confirm .why { font-size: 12px; color: #bbb; margin-bottom: 10px; }
+.confirm .why { font-size: var(--f-small); color: #bbb; margin-bottom: 10px; }
 .confirm button { width: 110px; height: 32px; margin: 0 4px; border: 0; border-radius: 6px; background: #3a4048; color: #fff; font: inherit; cursor: pointer; }
 .confirm button.save { background: #f5a623; color: #15171a; font-weight: 600; }
 .controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: center; color: var(--page-muted); }
+.controls select { font: inherit; padding: 3px 6px; border-radius: 6px; border: 1px solid #8884; background: transparent; color: var(--page-ink); }
 .controls input { font: inherit; padding: 3px 6px; border-radius: 6px; border: 1px solid #8884; background: transparent; color: var(--page-ink); width: 140px; }
 .controls button { font: inherit; padding: 3px 10px; border-radius: 6px; border: 1px solid #8886; background: transparent; color: var(--page-ink); cursor: pointer; }
 a { color: inherit; }
 </style>
 </head>
 <body>
-<div class="frame"><div class="scaler"><div id="screen"></div></div></div>
+<div class="frame"><div class="scaler" id="scaler"><div id="screen"></div></div></div>
 <div class="controls">
   <label>Display id <input id="vid"></label>
+  <label>Screen <select id="board"><option value="cyd">2.8" 320×240</option><option value="p4">9" 1024×600</option></select></label>
   <button id="go">Reconnect</button>
   <span id="state">…</span>
   <a href="./" target="_blank" rel="noopener">Hub admin ↗</a>
@@ -111,7 +154,15 @@ if (!id) {
 }
 try { localStorage.setItem("vid", id); } catch {}
 document.getElementById("vid").value = id;
+// Which screen to pretend to be. The 9" says hello as 1024x600, so the hub
+// sends it the bigger graphs, and it lays out four tiles across.
+const BOARD = params.get("board") === "p4" ? "p4" : "cyd";
+document.getElementById("board").value = BOARD;
+document.getElementById("scaler").classList.toggle("big", BOARD === "p4");
+const SIZE = BOARD === "p4" ? { w: 1024, h: 600 } : { w: 320, h: 240 };
+const COLS = BOARD === "p4" ? 4 : 2;
 
+let hist = {}, forecast = {};       // graph points and forecasts, by entity
 let ws = null, layout = null, states = {}, page = 0, status = "connecting", identifyUntil = 0, toast = null;
 let active = "", confirmScene = null, lastHold = 0;   // the scene that is on; the scene a long-press asked to save over
 const pending = {};   // entity -> {tgt, timer}: a target set here, not yet sent
@@ -121,7 +172,7 @@ function connect() {
   states = {}; layout = null; status = "connecting";
   // Relative to the page, so it also works behind Home Assistant's ingress.
   ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${location.pathname.replace(/[^/]*$/, "")}ws`);
-  ws.onopen = () => { status = "waiting for layout"; ws.send(JSON.stringify({ t: "hello", id, name: id, fw: "virtual", proto: 1, w: 320, h: 240 })); draw(); };
+  ws.onopen = () => { status = "waiting for layout"; ws.send(JSON.stringify({ t: "hello", id, name: id, fw: "virtual", proto: 2, w: SIZE.w, h: SIZE.h, board: BOARD })); draw(); };
   ws.onmessage = ev => on(JSON.parse(ev.data));
   ws.onclose = () => { status = "hub offline"; layout = null; draw(); setTimeout(() => { if (ws.readyState === 3) connect(); }, 3000); };
   draw();
@@ -132,6 +183,8 @@ function act(e, a, v) { send(v === undefined ? { t: "act", e, a } : { t: "act", 
 function on(m) {
   if (m.t === "layout") { layout = m; status = "ready"; if (page >= m.pages.length) page = 0; }
   else if (m.t === "active") { active = m.s || ""; }
+  else if (m.t === "hist") { hist[m.e] = m; }
+  else if (m.t === "fc") { forecast[m.e] = m.d || []; }
   else if (m.t === "state") { if (pending[m.e]) m.tgt = pending[m.e].tgt; states[m.e] = m; }
   else if (m.t === "identify") { identifyUntil = Date.now() + (m.s || 10) * 1000; setTimeout(draw, (m.s || 10) * 1000 + 50); }
   else if (m.t === "error" || m.t === "note") { showToast(m.msg, m.t === "note"); }
@@ -251,8 +304,16 @@ function tile(t, s) {
     const v = el("div", "v" + (s.lvl ? " l" + s.lvl : ""), s.ok ? s.val : "--");
     if (s.ok && s.unit) v.append(el("span", "u", s.unit));
     d.append(v, el("div", "lv" + (s.lvl ? " l" + s.lvl : ""), s.ok ? (s.txt || LEVEL[s.lvl || 0]) : "unavailable"));
+  } else if (t.k === "graph") {
+    graphTile(d, t, s);
+  } else if (t.k === "gauge") {
+    gaugeTile(d, t, s);
+  } else if (t.k === "weather") {
+    weatherTile(d, t, s);
+  } else if (t.k === "media") {
+    mediaTile(d, t, s);
   } else if (t.k === "climate") {
-    d.classList.add("wide", "climate");
+    d.classList.add("climate");
     const left = el("div", "left");
     const act_ = s.act || "";
     left.append(el("div", "name", t.n), el("div", "cur", s.ok && s.cur != null ? `${s.cur.toFixed(1)}°` : "--"),
@@ -276,13 +337,124 @@ function tile(t, s) {
     right.append(set, mode);
     d.append(left, right);
   }
+  if (t.w === 2 || (t.k === "climate" && COLS === 2)) d.classList.add("wide");
   return d;
 }
 
+const SVG = "http://www.w3.org/2000/svg";
+const svg = (tag, attrs) => { const e = document.createElementNS(SVG, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
+const fmt = v => Math.abs(v) >= 100 ? Math.round(v) : Math.round(v * 10) / 10;
+
+// A line of the sensor's history, the latest reading on the right.
+function graphTile(d, t, s) {
+  d.classList.add("graph");
+  const h = hist[t.e];
+  const pts = h ? [...h.v] : [];
+  if (pts.length && s.ok && s.num != null) pts[pts.length - 1] = s.num;     // live, between refreshes
+  const real = pts.filter(v => v != null);
+  const lo = real.length ? Math.min(...real) : 0, hi = real.length ? Math.max(...real) : 1;
+  const top = el("div", "top");
+  const v = el("span", "v" + (s.lvl ? " l" + s.lvl : ""), s.ok ? s.val : "--");
+  top.append(el("span", "name", t.n), v, el("span", "u", s.ok ? s.unit || "" : ""));
+  const rng = el("div", "rng", real.length ? `${fmt(lo)}–${fmt(hi)} · ${t.h < 48 ? t.h + "h" : t.h / 24 + "d"}` : "no history yet");
+  const W = 300, H = 60, pad = (hi - lo) * 0.1 || 1;
+  const g = svg("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none" });
+  const y = val => H - 2 - (val - lo + pad) / (hi - lo + 2 * pad) * (H - 4);
+  let path = "", fill = "";
+  pts.forEach((val, i) => {
+    if (val == null) return;
+    const x = pts.length > 1 ? i * W / (pts.length - 1) : W;
+    const cmd = (i === 0 || pts[i - 1] == null) ? "M" : "L";
+    path += `${cmd}${x.toFixed(1)},${y(val).toFixed(1)} `;
+  });
+  if (path) {
+    const first = pts.findIndex(x => x != null);
+    fill = `${path} L${W},${H} L${(first * W / Math.max(1, pts.length - 1)).toFixed(1)},${H} Z`;
+    g.append(svg("path", { d: fill, fill: "#f5a62322", stroke: "none" }),
+      svg("path", { d: path, fill: "none", stroke: "#f5a623", "stroke-width": 2, "vector-effect": "non-scaling-stroke" }));
+  }
+  d.append(top, g, rng);
+}
+
+// An arc from min to max, the warn and bad bands under it, the value in the middle.
+function gaugeTile(d, t, s) {
+  d.classList.add("gauge");
+  const lo = t.lo ?? 0, hi = t.hi ?? 100;
+  const frac = v => Math.max(0, Math.min(1, (v - lo) / (hi - lo)));
+  const g = svg("svg", { viewBox: "0 0 100 74" });
+  const R = 36, cx = 50, cy = 42, A0 = Math.PI * 0.8, SPAN = Math.PI * 1.4;   // 252 degrees, through the top
+  const pt = f => [cx + R * Math.cos(A0 + f * SPAN), cy + R * Math.sin(A0 + f * SPAN)];
+  const arc = (f0, f1, color, w) => {
+    const [x0, y0] = pt(f0), [x1, y1] = pt(f1);
+    g.append(svg("path", { d: `M${x0},${y0} A${R},${R} 0 ${(f1 - f0) * SPAN > Math.PI ? 1 : 0} 1 ${x1},${y1}`,
+      fill: "none", stroke: color, "stroke-width": w, "stroke-linecap": "butt" }));
+  };
+  arc(0, 1, "#3a4048", 8);
+  // Bands: lower is worse when warn > bad (battery).
+  if (t.wn != null && t.bd != null) {
+    const [a, b] = [frac(t.wn), frac(t.bd)];
+    if (t.wn < t.bd) { arc(0, a, "#3fb95055", 3); arc(a, b, "#f5a62377", 3); arc(b, 1, "#ef535077", 3); }
+    else { arc(0, b, "#ef535077", 3); arc(b, a, "#f5a62377", 3); arc(a, 1, "#3fb95055", 3); }
+  }
+  const color = s.lvl === 1 ? "#3fb950" : s.lvl === 2 ? "#f5a623" : s.lvl === 3 ? "#ef5350" : "#f5a623";
+  if (s.ok && s.num != null) arc(0, Math.max(0.005, frac(s.num)), color, 8);
+  const txt = svg("text", { x: 50, y: 48, "text-anchor": "middle", fill: "#f0f0f0", "font-size": 17, "font-weight": 600 });
+  txt.textContent = s.ok ? s.val : "--";
+  const unit = svg("text", { x: 50, y: 70, "text-anchor": "middle", fill: "#bbb", "font-size": 9 });
+  unit.textContent = s.ok ? s.unit || "" : "";
+  g.append(txt, unit);
+  d.append(el("div", "name", t.n), g);
+}
+
+const WX = { "clear-night": "🌙", cloudy: "☁️", exceptional: "⚠️", fog: "🌫️", hail: "🌨️", lightning: "🌩️",
+  "lightning-rainy": "⛈️", partlycloudy: "⛅", pouring: "🌧️", rainy: "🌦️", snowy: "❄️", "snowy-rainy": "🌨️",
+  sunny: "☀️", windy: "💨", "windy-variant": "💨" };
+function weatherTile(d, t, s) {
+  d.classList.add("weather");
+  const now = el("div", "now");
+  now.append(el("div", "name", t.n), el("div", "ic", s.ok ? WX[s.cond] || "🌡️" : ""),
+    el("div", "t", s.ok ? `${s.val}${s.unit ? " " + s.unit : ""}` : "--"),
+    el("div", "w", s.ok ? [s.txt, s.hum != null ? `${s.hum}%` : ""].filter(Boolean).join(" · ") : "unavailable"));
+  d.append(now);
+  const wide = t.w === 2 || COLS === 2;
+  const days = el("div", "days");
+  // Five days on a full row, three in half a row of the 9".
+  for (const f of (forecast[t.e] || []).slice(0, wide ? (COLS === 4 ? 3 : 5) : 0)) {
+    const day = el("div", "day");
+    const temps = el("div", "");
+    temps.append(el("b", "", f.hi != null ? `${f.hi}°` : ""), ` ${f.lo != null ? f.lo + "°" : ""}`);
+    day.append(el("div", "", f.d), el("div", "ic", WX[f.c] || "·"), temps);
+    days.append(day);
+  }
+  if (wide) d.append(days);
+}
+
+function mediaTile(d, t, s) {
+  d.classList.add("media");
+  if (s.on) d.classList.add("on");
+  d.append(el("div", "name", t.n), el("div", "ti", s.ok ? s.ti || (s.val || "") : "unavailable"), el("div", "ar", s.ok ? s.ar || "" : ""));
+  const row = el("div", "row");
+  const b = (txt, a, cls) => { const x = el("button", cls || "", txt); x.onclick = ev => { ev.stopPropagation(); if (s.ok) act(t.e, a); }; return x; };
+  row.append(b("⏮", "prev"), b(s.on ? "⏸" : "▶", "play", "play"), b("⏭", "next"));
+  if (s.vol != null) {
+    const r = el("input"); r.type = "range"; r.min = 0; r.max = 100; r.value = s.vol; r.disabled = !s.ok;
+    r.title = "Volume";
+    r.onpointerdown = () => { r.dataset.drag = 1; };
+    r.onchange = () => { delete r.dataset.drag; s.vol = +r.value; act(t.e, "vol", s.vol); r.blur(); };
+    row.append(r);
+  }
+  d.append(row);
+}
+
+document.getElementById("board").onchange = ev => {
+  params.set("board", ev.target.value); params.set("id", id);
+  location.search = params.toString();
+};
 document.getElementById("go").onclick = () => {
   id = document.getElementById("vid").value.trim() || id;
   try { localStorage.setItem("vid", id); } catch {}
-  history.replaceState(null, "", "?id=" + encodeURIComponent(id));
+  params.set("id", id);
+  history.replaceState(null, "", "?" + params.toString());
   connect();
 };
 setInterval(draw, 15000);

@@ -93,16 +93,23 @@ You need one of these boards. Each is its own build:
 | `cyd` | ESP32-2432S028R "Cheap Yellow Display", ELEGOO E32R28T (2.8") | ILI9341 320×240 | XPT2046 resistive |
 | `st7796r` | Sunton ESP32-3248S035R (3.5"), ELEGOO / LCDwiki E32R35T (3.5") and E32R40T (4.0") | ST7796 480×320 | XPT2046 resistive |
 | `sunton35c` | Sunton ESP32-3248S035C (3.5") | ST7796 480×320 | GT911 capacitive |
+| `crowpanel_p4_9` | Elecrow CrowPanel Advanced 9" ESP32-P4 HMI (V1.0-V1.2) | EK79007 1024×600, MIPI DSI | GT911 capacitive |
 
 Connect it by USB. It has a CH340 serial chip; macOS and Linux have
-drivers built in, and Windows may need the CH340 driver.
+drivers built in, and Windows may need the CH340 driver. The 9" CrowPanel
+has two USB-C ports: use the one wired to its CH340 (UART0), not the
+ESP32-P4's own USB port. Give it a good supply: it draws 8-10 W, and a
+weak USB port can black the screen out.
 
 **From a release** (no tools to install beyond esptool):
 
 ```sh
 pip install esptool
 esptool.py --chip esp32 --port /dev/cu.usbserial-110 --baud 460800 \
-    write_flash 0x0 home-automation-display-0.5.0-cyd.bin
+    write_flash 0x0 home-automation-display-0.6.0-cyd.bin
+# the 9" CrowPanel:
+esptool.py --chip esp32p4 --port /dev/cu.usbserial-110 --baud 460800 \
+    write_flash 0x0 home-automation-display-0.6.0-crowpanel_p4_9.bin
 ```
 
 Download `home-automation-display-<version>-<board>.bin` for your board from the
@@ -122,6 +129,26 @@ BOARD=st7796r scripts/flash.sh            # another board: st7796r, sunton35c (d
 `scripts/build-firmware.sh` builds every board without flashing, and also
 writes `dist/home-automation-display-<version>-<board>.bin` for flashing at
 0x0. Name boards to build just those: `scripts/build-firmware.sh st7796r`.
+
+**The 9" CrowPanel (ESP32-P4)** builds with ESP-IDF 5.4 itself, because
+PlatformIO's platform has no ESP32-P4. Install ESP-IDF 5.4 for the
+`esp32p4` target ([Espressif's guide](https://docs.espressif.com/projects/esp-idf/en/v5.4/esp32p4/get-started/);
+the scripts look in `~/esp/esp-idf`, or set `IDF_PATH`), then:
+
+```sh
+BOARD=crowpanel_p4_9 scripts/flash.sh /dev/cu.usbserial-110
+make flash BOARD=crowpanel_p4_9 PORT=/dev/cu.usbserial-110      # the same
+scripts/idf.sh build                                            # just build
+```
+
+Its Wi-Fi is an ESP32-C6 beside the P4, running Espressif's esp-hosted
+firmware, which Elecrow installs at the factory; this firmware talks to it
+over SDIO and needs nothing flashed on the C6. The build is set up for the
+V1.1 and V1.2 boards. A V1.0 board wires the C6 with a 1-bit bus on other
+pins: set **Component config → ESP-Hosted** (`scripts/idf.sh` then
+`idf.py -B build-crowpanel_p4_9 menuconfig`) to a 1-bit bus with D0 on GPIO
+14 and D1 on 15. Boards with a revision 3 ESP32-P4 (Elecrow's V2.0) need
+ESP-IDF 5.5 and are not supported yet.
 
 If you build with `pio run` directly, run `scripts/prepare-idf.sh` once
 first. PlatformIO's ESP-IDF 5.4 comes with a component manager too old to

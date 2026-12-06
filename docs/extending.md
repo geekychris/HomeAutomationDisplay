@@ -170,11 +170,17 @@ the screen size and board.
 
 ## Protocol changes
 
-The protocol is versioned (`"proto":1` in `hello`). Adding kinds, fields or
+The protocol is versioned (`"proto":2` in `hello`). Adding fields or
 actions is backwards compatible, because both sides ignore what they do not
 know. Changing what an existing field means is not: bump `PROTO` in both
 `components/hub/hub.c` and `hub/had_hub/server.py`, and have the hub check
 the display's version.
+
+New tile kinds are a protocol bump too, because older firmware skips a kind
+it does not know and the tile would vanish. Version 2 added graph, gauge,
+weather and media this way: `entities.OLD_KIND` says what a version 1
+display gets instead (a sensor tile), and `Hub.send_extras` sends `hist` and
+`fc` only to version 2 displays.
 
 ## Releasing
 

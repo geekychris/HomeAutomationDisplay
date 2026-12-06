@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.6.0
+
+- **Graph and gauge tiles.** A numeric sensor's tile can show its history as
+  a line (1 hour to 7 days, from HA's recorder) or an arc dial with the
+  good / warn / bad bands. Pick **Value / Graph / Gauge** on the tile's row.
+- **Weather tiles** with a drawn icon, humidity and a daily forecast (from
+  `weather.get_forecasts`, refreshed every half hour).
+- **Media player tiles**: title, artist, previous / play-pause / next and
+  volume. `media_player` entities can now go on a display.
+- **Wide tiles** take two columns; graphs, weather, media and thermostats
+  are wide by default. A **Wide** tick box on every tile.
+- The **9" Elecrow CrowPanel Advanced ESP32-P4** (1024×600) is supported:
+  four tiles across. The virtual display can show the 9" too (**Screen**).
+- Protocol 2: the new kinds, `w` (columns), and `hist` and `fc` messages.
+  Displays with older firmware get plain sensor tiles instead.
+- A display holds at most 6 graph, gauge, weather and media tiles.
+- Firmware 0.6.0: the new tiles; the 9" board (built with ESP-IDF:
+  `BOARD=crowpanel_p4_9 scripts/flash.sh`).
+
 ## 0.5.0
 
 - **Scenes**, kept by the hub. Make them in the admin page under

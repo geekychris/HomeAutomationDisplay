@@ -5,6 +5,8 @@
 // leaves SPI3 for the microSD slot), or is a second device on the LCD's SPI
 // bus. A few microseconds per sample, at most every 30 ms, costs nothing.
 #include "board_def.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include <string.h>
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
@@ -19,6 +21,8 @@
 static const char *TAG = "touch";
 
 esp_err_t board_spi_bus(void);      // board_spi.c (absent on boards without SPI panels)
+// The P4 boards have no SPI panel, so no board_spi.c; their touch is on I2C.
+__attribute__((weak)) esp_err_t board_spi_bus(void) { return ESP_ERR_NOT_SUPPORTED; }
 
 // ---------------------------------------------------------------- XPT2046
 
@@ -175,8 +179,15 @@ static esp_err_t cap_init(void)
         .int_gpio_num = BOARD.t_int,
         .flags = { .swap_xy = BOARD.t_swap_xy, .mirror_x = BOARD.t_mirror_x, .mirror_y = BOARD.t_mirror_y },
     };
-    err = BOARD.touch == TOUCH_GT911 ? esp_lcd_touch_new_i2c_gt911(io, &tc, &s_tp)
-                                     : esp_lcd_touch_new_i2c_ft5x06(io, &tc, &s_tp);
+    // The GT911 on the 9" CrowPanel sometimes misses its first read after
+    // the reset pulse (a NACK): give it a moment and try again.
+    for (int attempt = 0; attempt < 3; attempt++) {
+        err = BOARD.touch == TOUCH_GT911 ? esp_lcd_touch_new_i2c_gt911(io, &tc, &s_tp)
+                                         : esp_lcd_touch_new_i2c_ft5x06(io, &tc, &s_tp);
+        if (err == ESP_OK) break;
+        ESP_LOGW(TAG, "touch controller did not answer (%s); trying again", esp_err_to_name(err));
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
     if (err == ESP_OK) ESP_LOGI(TAG, "%s ready at 0x%02x", BOARD.touch == TOUCH_GT911 ? "GT911" : "FT6336",
                                 (unsigned)ioc.dev_addr);
     return err;

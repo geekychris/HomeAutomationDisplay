@@ -3,9 +3,10 @@
 Which Home Assistant entities can go on a display, how each one looks, and
 what tapping it does.
 
-The display draws five **tile kinds**. The hub maps each Home Assistant
+The display draws seven **tile kinds**. The hub maps each Home Assistant
 **domain** onto one of them, and decides what the on/off, the level and the
-words mean for that domain. Adding a domain to an existing kind is a
+words mean for that domain. A numeric sensor can also be drawn two more
+ways, as a **graph** or a **gauge** ([widgets.md](widgets.md)). Adding a domain to an existing kind is a
 hub-only change; see [extending.md](extending.md). The mapping lives in
 [`hub/had_hub/entities.py`](../hub/had_hub/entities.py).
 
@@ -15,7 +16,10 @@ flowchart LR
     L2["fan"] --> L
     L3["cover"] --> L
     S1["switch, input_boolean,<br/>automation, siren,<br/>humidifier, lock"] --> S["switch tile<br/>on/off"]
-    E1["sensor, binary_sensor,<br/>input_number, number, counter,<br/>input_select, select, input_text, text,<br/>input_datetime, person, device_tracker,<br/>weather, sun, update"] --> SE["sensor tile<br/>value, unit, status"]
+    E1["sensor, binary_sensor,<br/>input_number, number, counter,<br/>input_select, select, input_text, text,<br/>input_datetime, person, device_tracker,<br/>sun, update"] --> SE["sensor tile<br/>value, unit, status"]
+    SE -. "numeric: view" .-> G["graph or gauge tile"]
+    W1["weather"] --> W["weather tile<br/>now + forecast"]
+    M1["media_player"] --> M["media tile<br/>now playing"]
     C1["climate"] --> C["climate tile<br/>thermostat"]
     B1["scene, script,<br/>button, input_button"] --> B["button tile<br/>tap to run"]
 ```
@@ -27,8 +31,15 @@ flowchart LR
 | **light** | Name, a corner symbol, on/off or the hub's words, and a 0-100 slider when the entity has a level | Tap the card: toggle. Drag the slider: set the level |
 | **switch** | Name, a corner symbol, on/off or the hub's words, and a switch | Tap the card: toggle |
 | **sensor** | Name, a big value and unit, and a status line (Good / Fair / Poor, or the hub's words), coloured green / amber / red by level | None |
-| **climate** | Full width: current temperature, heating / cooling / idle, target with − and +, and a mode button | − / + change the target (sent when the taps stop); the mode button cycles through the modes |
+| **climate** | Two columns wide: current temperature, heating / cooling / idle, target with − and +, and a mode button | − / + change the target (sent when the taps stop); the mode button cycles through the modes |
 | **button** | Name, a ▶ symbol, and "Activate" / "Run" / "Running" / "Press" | Tap: run it. The card flashes; a script stays lit while it runs |
+| **weather** | Two columns wide: a drawn icon, the temperature, the condition and humidity, and three to five days of forecast | None |
+| **media** | Two columns wide: title, artist, ⏮ ⏯ ⏭ and a volume slider | The buttons; drag the volume |
+| **graph** | A numeric sensor's history as a line, the reading and the range | None |
+| **gauge** | A numeric sensor as an arc with good / warn / bad bands | None |
+
+Weather, media, graph and gauge tiles need firmware 0.6.0 or later. Older
+firmware shows them as sensor tiles.
 
 Every tile shows "unavailable" and dims when Home Assistant reports the
 entity as `unavailable` or `unknown`. The display shows the result of a tap
@@ -69,7 +80,6 @@ immediately, and the hub's next update confirms or corrects it.
 | `input_text`, `text` | the text | | | Display only |
 | `input_datetime` | the state | | | |
 | `person`, `device_tracker` | Home / Away / the zone name | | | |
-| `weather` | the temperature | `temperature_unit` | the condition: Sunny, Partly cloudy, Rain, Snow, Storms... | |
 | `sun` | Up / Down | | | |
 | `update` | Update / Current | | amber when an update is available | |
 
@@ -106,6 +116,18 @@ alarms: red with "Alert" when on, green with "OK" when off.
 | ⚠ problem | Problem | OK | | ⚠ safety | Unsafe | Safe |
 | ⚠ tamper | Tampered | OK | | ⚠ heat / ⚠ cold | Hot / Cold | Normal |
 
+### Weather tiles
+
+| Domain | Shows | Notes |
+|---|---|---|
+| `weather` | `temperature` and `temperature_unit`; the condition in words (Sunny, Partly cloudy, Rain, Snow, Storms...) and as an icon; `humidity`; on a wide tile, the daily forecast | The forecast comes from `weather.get_forecasts` (type daily), refreshed every half hour. Older firmware shows a sensor tile: the temperature, with the condition under it |
+
+### Media tiles
+
+| Domain | Shows | Buttons | Notes |
+|---|---|---|---|
+| `media_player` | `media_title`, `media_artist`, the state; `volume_level` as a slider | ⏮ `media_previous_track`, ⏯ `media_play_pause`, ⏭ `media_next_track`, the slider `volume_set` | Buttons a player does not support give an error from Home Assistant. Older firmware shows a sensor tile with the state |
+
 ### Climate tiles
 
 | Domain | Shows | − / + | Mode button | Notes |
@@ -123,7 +145,7 @@ alarms: red with "Alert" when on, green with "OK" when off.
 
 ## What is not supported (yet)
 
-`media_player`, `camera`, `alarm_control_panel`, `vacuum`, `lawn_mower`,
+`camera`, `alarm_control_panel`, `vacuum`, `lawn_mower`,
 `valve`, `water_heater`, `remote`, `calendar`, `todo`, colour and colour
 temperature of lights, fan presets and oscillation, cover tilt, and
 two-target thermostats. The admin page only offers entities whose domain is
@@ -138,8 +160,9 @@ the hub when you save a layout:
 | | Limit |
 |---|---|
 | Pages per display | 6 |
-| Tiles per page | 8 (two across; a thermostat is full width; the page scrolls) |
+| Tiles per page | 8 (two across, four on the 9"; wide tiles take two columns; the page scrolls) |
 | Tiles per display | 24 |
+| Graph, gauge, weather and media tiles per display | 6 |
 | Tile label | 23 bytes |
 | Page name | 15 bytes |
 | Entity id | 63 bytes |

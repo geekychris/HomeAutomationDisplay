@@ -24,12 +24,15 @@ from aiohttp import WSMsgType, web
 from . import __version__
 from . import entities as E
 from . import scenes as S
+from . import widgets as W
 from .backends.base import Backend
 from .registry import ConfigError, Registry
 
 log = logging.getLogger(__name__)
 
-PROTO = 1
+PROTO = 2
+FORECAST_EVERY = 30 * 60        # seconds between forecast refreshes
+REFRESH_TICK = 30               # how often the refresher looks for graphs that are due
 STATIC = Path(__file__).parent / "static"
 # Open to everyone even when the admin side is restricted.
 PUBLIC_PATHS = {"/ws", "/virtual"}
@@ -45,6 +48,12 @@ class DisplaySession:
         self.hello = hello
         self.since = time.time()
         self.active = None              # the scene last reported as on, or None
+        try:
+            self.proto = int(hello.get("proto") or 1)
+        except (TypeError, ValueError):
+            self.proto = 1
+        self.points = W.points_for(hello.get("w") if isinstance(hello.get("w"), int) else None)
+        self.due: dict[tuple, float] = {}   # graph/forecast -> when to send it again
         self._queue: asyncio.Queue = asyncio.Queue(maxsize=256)
         self._writer = asyncio.create_task(self._write())
 
@@ -78,16 +87,17 @@ class Hub:
         self.admins: set[web.WebSocketResponse] = set()
         self._rev = 0
         self._scenes_on: set[str] = set()   # which scenes are on, as the admin page last heard
+        self._cache: dict[tuple, tuple[float, dict]] = {}   # hist / fc messages -> (until, msg)
         backend.subscribe(self._on_state)
 
     # ------------------------------------------------------------ messages to displays
 
-    def layout_msg(self, display_id: str) -> dict:
+    def layout_msg(self, display_id: str, proto: int = PROTO) -> dict:
         d = self.registry.get(display_id) or {}
         self._rev += 1
         pages = []
         for p in d.get("pages", []):
-            tiles = [t for t in (E.tile_def(c["entity"], self.backend.get(c["entity"]), c)
+            tiles = [t for t in (E.tile_def(c["entity"], self.backend.get(c["entity"]), c, proto)
                                  for c in p["tiles"]) if t]
             pages.append({"n": E.clip(p["name"], E.MAX_PAGE_NAME), "tiles": tiles})
         title = d.get("name") or d.get("info", {}).get("name") or display_id
@@ -116,11 +126,85 @@ class Hub:
         s = self.sessions.get(display_id)
         if not s:
             return
-        s.send(self.layout_msg(display_id))
+        s.send(self.layout_msg(display_id, s.proto))
         for c in self.registry.tiles(display_id):
             s.send(E.state_msg(c["entity"], self.backend.get(c["entity"]), c))
         if self.registry.display_scenes(display_id):
             self._send_active(s, force=True)
+        s.due.clear()
+        try:
+            asyncio.get_running_loop().create_task(self.send_extras(s))
+        except RuntimeError:            # no event loop (a test calling this directly)
+            pass
+
+    # ------------------------------------------------------------ graphs and forecasts
+
+    async def _cached(self, key: tuple, ttl: float, make) -> dict | None:
+        now = time.time()
+        hit = self._cache.get(key)
+        if hit and hit[0] > now:
+            return hit[1]
+        try:
+            msg = await make()
+        except Exception as err:        # HA busy or gone: try again next time
+            log.warning("could not get %s: %s", key, err)
+            return None
+        self._cache[key] = (now + ttl, msg)
+        return msg
+
+    async def hist_msg(self, entity_id: str, hours: int, n: int) -> dict | None:
+        bucket = hours * 3600 / n
+
+        async def make():
+            end = time.time()
+            start = end - hours * 3600
+            samples = await self.backend.history(entity_id, start, end)
+            e = self.backend.get(entity_id)
+            a = e.attributes if e else {}
+            prec = a.get("suggested_display_precision")
+            if prec is None:
+                prec = E.DEFAULT_PRECISION.get(a.get("device_class"), 1)
+            return W.hist_msg(entity_id, hours, W.resample(samples, start, end, n), int(prec))
+        return await self._cached(("hist", entity_id, hours, n), min(60.0, bucket), make)
+
+    async def fc_msg(self, entity_id: str) -> dict | None:
+        async def make():
+            return W.forecast_msg(entity_id, await self.backend.forecast(entity_id))
+        return await self._cached(("fc", entity_id), FORECAST_EVERY / 2, make)
+
+    async def send_extras(self, s: DisplaySession, only_due: bool = False) -> None:
+        """Send a display what its graph and weather tiles need beyond the
+        state: the history points and the forecast. Graphs again each time
+        a new point is due, forecasts every half hour."""
+        if s.proto < 2:
+            return
+        now = time.time()
+        for c in self.registry.tiles(s.id):
+            eid = c["entity"]
+            kind = E.drawn_kind(eid, c)
+            if kind == "graph":
+                hours = int(c.get("hours") or W.DEFAULT_HOURS)
+                key, every = ("hist", eid, hours), max(60.0, hours * 3600 / s.points)
+                make = lambda: self.hist_msg(eid, hours, s.points)
+            elif kind == "weather":
+                key, every, make = ("fc", eid), FORECAST_EVERY, lambda: self.fc_msg(eid)
+            else:
+                continue
+            if only_due and s.due.get(key, 0) > now:
+                continue
+            s.due[key] = now + every
+            msg = await make()
+            if msg and self.sessions.get(s.id) is s:
+                s.send(msg)
+
+    async def refresh_forever(self) -> None:
+        while True:
+            await asyncio.sleep(REFRESH_TICK)
+            for s in list(self.sessions.values()):
+                try:
+                    await self.send_extras(s, only_due=True)
+                except Exception:
+                    log.exception("refreshing %s failed", s.id)
 
     def _on_state(self, e: E.EntityState) -> None:
         for s in list(self.sessions.values()):
@@ -332,11 +416,14 @@ class Hub:
             "backend": self.backend.name, "status": self.backend.status(),
             "version": __version__, "proto": PROTO,
             "limits": {"pages": E.MAX_PAGES, "tiles_per_page": E.MAX_TILES_PER_PAGE,
-                       "tiles": E.MAX_TILES, "name": E.MAX_NAME, "page_name": E.MAX_PAGE_NAME,
+                       "tiles": E.MAX_TILES, "rich_tiles": E.MAX_RICH_TILES, "name": E.MAX_NAME, "page_name": E.MAX_PAGE_NAME,
                        "scenes": S.MAX_SCENES, "display_scenes": S.MAX_DISPLAY_SCENES,
                        "scene_entities": S.MAX_SCENE_ENTITIES, "scene_name": S.MAX_SCENE_NAME},
             "scene_kinds": list(S.SCENE_KINDS),
             "kinds": E.KIND_BY_DOMAIN,
+            "views": list(W.VIEWS), "view_domains": sorted(E.NUMERIC_DOMAINS),
+            "hours": list(W.HOURS_CHOICES), "default_hours": W.DEFAULT_HOURS,
+            "wide_by_default": sorted(E.WIDE_BY_DEFAULT),
         })
 
     async def api_entities(self, request: web.Request) -> web.Response:
@@ -492,7 +579,9 @@ def make_app(hub: Hub) -> web.Application:
 
     async def lifecycle(app):
         await hub.backend.start()
+        refresher = asyncio.create_task(hub.refresh_forever())
         yield
+        refresher.cancel()
         await hub.backend.stop()
         for s in list(hub.sessions.values()):
             s.close()
