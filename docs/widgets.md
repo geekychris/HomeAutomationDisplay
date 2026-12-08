@@ -73,6 +73,35 @@ weather integration that offers a daily forecast works.
 next, and the volume. The play button shows pause while it plays. A player
 that cannot skip or set the volume answers with an error on screen.
 
+## Stocks and exchange rates
+
+The hub can make entities of its own for stock prices and exchange rates.
+List them in the add-on's options (or `--stocks` / `--currencies` when you
+run the hub yourself):
+
+```yaml
+stocks: [INTU, NVDA]
+currencies: [USD/MXN]
+```
+
+Each becomes an entity the admin page lists with the rest: `stock.intu`,
+`stock.nvda`, `fx.usd_mxn`. Put one on a page like any sensor:
+
+- as a **plain tile**: the price, its currency, and the day's change in
+  green or red (`-1.04% today`);
+- as a **graph**: the price over the last day (5-minute steps), up to 5
+  days (15 minutes) or longer (hourly), with the value coloured by the
+  day's change;
+- as a **gauge**, with a min and max you choose.
+
+An exchange rate is how much of the second currency one of the first buys:
+`fx.usd_mxn` at 19.79 means a dollar buys 19.79 pesos.
+
+Prices come from Yahoo Finance's chart API every 5 minutes. It needs no
+key, but it is unofficial, and stock prices are about 15 minutes delayed:
+good for a wall panel, not for trading. The day's change is against the
+previous trading day's official close.
+
 ## With older firmware
 
 A display running firmware before 0.6.0 tells the hub so (protocol 1), and

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.1
+
+- **Stock prices and exchange rates.** List symbols in the new `stocks`
+  and `currencies` options (`INTU`, `USD/MXN`) and the hub makes entities
+  for them (`stock.intu`, `fx.usd_mxn`). Show one as a plain tile (price
+  and the day's change, green or red), a graph (a day, 5 days or longer)
+  or a gauge. From Yahoo Finance every 5 minutes, about 15 minutes delayed.
+  No firmware update needed.
+- `scripts/ha-addon.py`: update, restart and read the logs of the add-on,
+  and call its admin API through Home Assistant's login, from your own
+  machine with a long-lived token.
+
 ## 0.7.0
 
 - **Firmware updates over WiFi.** The admin page shows an **Update to …**

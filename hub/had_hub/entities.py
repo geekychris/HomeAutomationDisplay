@@ -102,10 +102,13 @@ KIND_BY_DOMAIN = {
     "button": "button",
     "input_button": "button",
     "media_player": "media",
+    # The hub's own (feeds.py): stock prices and exchange rates.
+    "stock": "sensor",
+    "fx": "sensor",
 }
 
 # Domains whose state is a number, so a tile can draw them as a graph or gauge.
-NUMERIC_DOMAINS = {"sensor", "input_number", "number", "counter"}
+NUMERIC_DOMAINS = {"sensor", "input_number", "number", "counter", "stock", "fx"}
 # Tiles two columns wide by default (a full row on the 2.8" screen).
 WIDE_BY_DEFAULT = {"climate", "weather", "media", "graph"}
 # What firmware older than protocol 2 gets instead of the newer kinds.
@@ -359,6 +362,15 @@ def _sensor(e: EntityState, cfg: dict, m: dict) -> None:
         m["val"] = _format(t, 1) if t is not None else "--"
         m["unit"] = clip(a.get("temperature_unit") or "", MAX_UNIT)
         m["txt"] = clip(WEATHER_WORDS.get(e.state, e.state.replace("-", " ").capitalize()), MAX_TXT)
+    elif d in ("stock", "fx"):
+        value = _number(e.state)
+        prec = int(a.get("suggested_display_precision", 2))
+        m["val"] = clip(_format(value, prec), MAX_VAL) if value is not None else "--"
+        m["unit"] = clip(a.get("unit_of_measurement") or "", MAX_UNIT)
+        chg = _number(a.get("change_pct"))
+        if chg is not None:
+            m["txt"] = clip(f"{chg:+.2f}% today", MAX_TXT)
+            m["lvl"] = LEVEL_GOOD if chg >= 0 else LEVEL_BAD
     elif dc == "timestamp":
         m["val"] = _when(e.state)
     else:

@@ -198,3 +198,8 @@ display gets instead (a sensor tile), and `Hub.send_extras` sends `hist` and
 4. The workflow builds only the PlatformIO boards. Build the 9" yourself
    (`scripts/build-firmware.sh crowpanel_p4_9`) and add its two images:
    `gh release upload v0.4.0 dist/*-0.4.0-crowpanel_p4_9*.bin`.
+5. Update the add-on on your Home Assistant:
+   `HA_TOKEN_FILE=~/ha-token.txt scripts/ha-addon.py update` (a long-lived
+   access token of an admin user). It updates only if a newer version is
+   available, waits until the add-on runs, and prints any warnings from its
+   log. `status`, `restart` and `logs` do what they say.
