@@ -26,6 +26,7 @@ from aiohttp import web
 
 from . import __version__
 from .backends import HomeAssistantBackend, MockBackend
+from .feeds import Feeds, WithFeeds, parse_symbols
 from .firmware import Firmware
 from .registry import Registry
 from .server import Hub, advertise, lan_ip, make_app, unadvertise
@@ -85,6 +86,10 @@ def main(argv: list[str] | None = None) -> None:
                    help="install newer firmware on displays as soon as they connect")
     p.add_argument("--no-firmware-download", action="store_true",
                    help="do not fetch this version's firmware from GitHub at start")
+    p.add_argument("--stocks", default=os.environ.get("HUB_STOCKS"),
+                   help="ticker symbols to make stock.* entities for, e.g. INTU,NVDA")
+    p.add_argument("--currencies", default=os.environ.get("HUB_CURRENCIES"),
+                   help="currency pairs to make fx.* entities for, e.g. USD/MXN,EUR/USD")
     p.add_argument("-v", "--verbose", action="store_true")
     p.add_argument("--version", action="version", version=f"had_hub {__version__}")
     args = p.parse_args(argv)
@@ -122,6 +127,13 @@ def main(argv: list[str] | None = None) -> None:
                      "(--ha-token, --ha-token-file, or HA_URL / HA_TOKEN)")
         backend = HomeAssistantBackend(args.ha_url, token, verify_ssl=not args.no_verify_ssl)
         config = args.config or "hub-data/displays.json"
+
+    # Stock prices and exchange rates as entities of the hub's own (feeds.py).
+    symbols = parse_symbols(args.stocks if args.stocks is not None else opts.get("stocks"),
+                            args.currencies if args.currencies is not None else opts.get("currencies"))
+    if symbols:
+        backend = WithFeeds(backend, Feeds(symbols))
+        logging.getLogger(__name__).info("quotes for %s", ", ".join(symbols))
 
     # Firmware for over-the-air updates, beside the layouts (/data/firmware
     # as an add-on). As an add-on, the options decide; otherwise the flags.

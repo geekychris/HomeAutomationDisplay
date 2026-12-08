@@ -1,6 +1,6 @@
 # Home Assistant add-on: the display hub.
 name: Display Hub
-version: "0.7.0"
+version: "0.7.1"
 slug: display_hub
 description: Wall-panel hub for ESP32 Cheap Yellow Display touchscreens - pick which entities each display shows.
 url: https://github.com/geekychris/HomeAutomationDisplay
@@ -27,6 +27,8 @@ options:
   log_level: info
   auto_update: false
   firmware_download: true
+  stocks: []
+  currencies: []
 schema:
   lan_admin: bool
   mdns: bool
@@ -34,3 +36,7 @@ schema:
   log_level: list(debug|info|warning|error)
   auto_update: bool
   firmware_download: bool
+  stocks:
+    - str
+  currencies:
+    - str

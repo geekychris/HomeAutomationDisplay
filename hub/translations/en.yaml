@@ -26,3 +26,14 @@ configuration:
     description: >-
       At start, fetch the display firmware released with this version of the
       hub. Off: only images you upload on the admin page are offered.
+  stocks:
+    name: Stocks
+    description: >-
+      Ticker symbols (INTU, NVDA, ^GSPC for the S&P 500) to show on displays.
+      Each becomes an entity like stock.intu: price, the day's change, and a
+      graph. Prices are about 15 minutes delayed (Yahoo Finance).
+  currencies:
+    name: Exchange rates
+    description: >-
+      Currency pairs such as USD/MXN, each an entity like fx.usd_mxn: how
+      much of the second currency one of the first buys.

@@ -46,6 +46,11 @@ later; older displays show a plain value.
 - **auto_update**: install newer firmware on a display as soon as it
   connects. Off by default: the admin page shows an **Update to …** button
   on each display that has newer firmware available.
+- **stocks**: ticker symbols to show (`INTU`, `NVDA`, `^GSPC` for the S&P
+  500). Each becomes an entity like `stock.intu`.
+- **currencies**: exchange rates to show (`USD/MXN`), each an entity like
+  `fx.usd_mxn`. Both are about 15 minutes delayed, from Yahoo Finance; see
+  docs/widgets.md.
 - **firmware_download**: at start, download the display firmware released
   with this version of the add-on from GitHub. Turn it off to offer only
   the images you upload.
