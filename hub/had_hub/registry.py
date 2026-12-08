@@ -143,15 +143,98 @@ def validate_scene(cfg: dict) -> dict:
     return {"name": name, "entities": clean, "locked": bool(cfg.get("locked"))}
 
 
+TIME = re.compile(r"^([01]?\d|2[0-3]):[0-5]\d$")
+SCREEN_DEFAULTS = {"bright": 80, "dim": 10, "idle_min": 0, "night": None, "lux": "", "motion": ""}
+
+
+def validate_settings(cfg: dict) -> dict:
+    """A display's screen and sound settings (the admin page's Screen & sound):
+    screen: bright, dim (0-100), idle_min (0 = never dim), night (brightness
+    after sunset, or None), lux (a light sensor to follow) and motion (a
+    sensor that wakes it); quiet: from/to (HH:MM) and the most an alert may
+    use (volume), or None."""
+    out = {}
+    scr = cfg.get("screen")
+    if scr is not None:
+        if not isinstance(scr, dict):
+            raise ConfigError("screen must be an object")
+        clean = dict(SCREEN_DEFAULTS)
+        for k, lo, hi in (("bright", 5, 100), ("dim", 0, 100), ("idle_min", 0, 240)):
+            if scr.get(k) is not None:
+                try:
+                    clean[k] = max(lo, min(hi, int(scr[k])))
+                except (TypeError, ValueError):
+                    raise ConfigError(f"screen {k} must be a number") from None
+        if scr.get("night") not in (None, ""):
+            try:
+                clean["night"] = max(0, min(100, int(scr["night"])))
+            except (TypeError, ValueError):
+                raise ConfigError("screen night must be a number") from None
+        for k in ("lux", "motion"):
+            v = scr.get(k) or ""
+            if v and not ENTITY_ID.match(v):
+                raise ConfigError(f"'{v}' is not an entity id")
+            clean[k] = v
+        out["screen"] = clean
+    if "quiet" in cfg:
+        q = cfg["quiet"]
+        if q in (None, {}):
+            out["quiet"] = None
+        else:
+            if not isinstance(q, dict) or not TIME.match(str(q.get("from", ""))) or not TIME.match(str(q.get("to", ""))):
+                raise ConfigError("quiet hours need from and to as HH:MM")
+            try:
+                vol = max(0, min(100, int(q.get("volume", 20))))
+            except (TypeError, ValueError):
+                raise ConfigError("quiet volume must be a number") from None
+            out["quiet"] = {"from": q["from"], "to": q["to"], "volume": vol}
+    return out
+
+
+def validate_radio(stations) -> list[dict]:
+    if not isinstance(stations, list):
+        raise ConfigError("stations must be a list")
+    out = []
+    for st in stations[:8]:
+        name = str((st or {}).get("name") or "").strip()[:23]
+        url = str((st or {}).get("url") or "").strip()
+        if not url.startswith(("http://", "https://")):
+            raise ConfigError(f"{name or 'a station'}: the URL must start with http:// or https://")
+        out.append({"name": name or f"Station {len(out) + 1}", "url": url})
+    return out
+
+
 class Registry:
     def __init__(self, path: str | Path | None) -> None:
         self.path = Path(path) if path else None
         self._displays: dict[str, dict] = {}
         self._scenes: dict[str, dict] = {}
+        self._radio: list[dict] | None = None       # None: the add-on's options decide
         if self.path and self.path.exists():
             data = json.loads(self.path.read_text())
             self._displays = data.get("displays", {})
             self._scenes = data.get("scenes", {})
+            self._radio = data.get("radio")
+
+    def radio(self) -> list[dict] | None:
+        return self._radio
+
+    def set_radio(self, stations) -> list[dict]:
+        self._radio = validate_radio(stations)
+        self.save()
+        return self._radio
+
+    def settings(self, display_id: str) -> dict:
+        d = self._displays.get(display_id) or {}
+        return {"screen": {**SCREEN_DEFAULTS, **(d.get("screen") or {})}, "quiet": d.get("quiet")}
+
+    def set_settings(self, display_id: str, cfg: dict) -> dict:
+        if not DISPLAY_ID.match(display_id):
+            raise ConfigError(f"bad display id {display_id!r}")
+        clean = validate_settings(cfg if isinstance(cfg, dict) else {})
+        self._displays.setdefault(display_id, {"name": "", "pages": [], "scenes": []}).update(clean)
+        self.save()
+        return self.settings(display_id)
 
     def displays(self) -> dict[str, dict]:
         return self._displays
@@ -251,5 +334,8 @@ class Registry:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".displays-")
         with os.fdopen(fd, "w") as f:
-            json.dump({"displays": self._displays, "scenes": self._scenes}, f, indent=2, ensure_ascii=False)
+            data = {"displays": self._displays, "scenes": self._scenes}
+            if self._radio is not None:
+                data["radio"] = self._radio
+            json.dump(data, f, indent=2, ensure_ascii=False)
         os.replace(tmp, self.path)

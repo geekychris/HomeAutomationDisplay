@@ -25,7 +25,7 @@ static const char *TAG = "board";
 #define BL_BITS            LEDC_TIMER_11_BIT
 // The panel draws most of the board's 8-10 W. Full brightness is rarely
 // needed indoors; 80% is still bright and runs cooler.
-#define BL_PERCENT         80
+#define BL_PERCENT         80       // the default level, until the hub says otherwise
 
 const board_info_t *board(void) { return &BOARD.info; }
 
@@ -43,11 +43,21 @@ static void backlight_init(void)
     ledc_channel_config(&c);
 }
 
-void board_backlight(bool on)
+static int s_level = BL_PERCENT;
+
+static void set_duty(int pct)
 {
     const uint32_t full = (1u << BL_BITS) - 1;
-    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, on ? full * BL_PERCENT / 100 : 0);
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, full * (uint32_t)pct / 100);
     ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+}
+
+void board_backlight(bool on) { set_duty(on ? s_level : 0); }
+
+void board_backlight_level(int pct)
+{
+    s_level = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+    set_duty(s_level);
 }
 
 static esp_err_t lcd_init(esp_lcd_panel_io_handle_t *io, esp_lcd_panel_handle_t *panel)
@@ -96,6 +106,11 @@ lv_display_t *board_display_start(void)
 {
     backlight_init();
     board_backlight(false);
+    if (BOARD.audio && BOARD.a_en >= 0) {     // the speaker's amplifier off until something plays
+        const gpio_config_t g = { .pin_bit_mask = 1ULL << BOARD.a_en, .mode = GPIO_MODE_OUTPUT };
+        gpio_config(&g);
+        gpio_set_level(BOARD.a_en, BOARD.a_en_low);
+    }
 
     esp_lcd_panel_io_handle_t io;
     esp_lcd_panel_handle_t panel;

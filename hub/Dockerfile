@@ -6,6 +6,8 @@ ARG BUILD_FROM=python:3.13-alpine
 FROM ${BUILD_FROM}
 
 WORKDIR /app
+# ffmpeg converts radio streams (MP3, AAC, ...) for displays with a speaker.
+RUN apk add --no-cache ffmpeg
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY had_hub ./had_hub

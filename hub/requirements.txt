@@ -1,2 +1,3 @@
 aiohttp>=3.9
 zeroconf>=0.130
+tzdata>=2024.1

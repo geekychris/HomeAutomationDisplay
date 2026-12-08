@@ -21,6 +21,19 @@ const board_info_t *board(void);
 // without the LVGL lock. The backlight stays off until board_backlight().
 lv_display_t *board_display_start(void);
 void board_backlight(bool on);
+// Brightness, 0-100 (0 is off). board_backlight(true) goes back to it.
+void board_backlight_level(int pct);
+
+// ---------------------------------------------------------------- audio
+
+// A speaker (the 9" CrowPanel). The others have none and these do nothing.
+bool board_has_audio(void);
+// Play 16-bit mono samples at `rate` Hz: begin, write as many as there are,
+// end (which lets the last ones out and turns the amplifier off). `vol` is
+// 0-100. One caller at a time (the alert player).
+esp_err_t board_audio_begin(int rate);
+esp_err_t board_audio_write(const int16_t *mono, size_t n, int vol);
+void board_audio_end(void);
 
 // ---------------------------------------------------------------- touch
 

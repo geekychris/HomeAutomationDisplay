@@ -29,6 +29,9 @@
 // state changes.
 #include "dashboard.h"
 #include "hub.h"
+#include "calc.h"
+#include "speaker.h"
+#include "clock.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -78,6 +81,7 @@ typedef struct {
     int nmodes, cur_mode;
     lv_timer_t *send_timer;
     lv_timer_t *flash_timer;        // button: the tap's flash
+    uint8_t tool;                   // hub_tool_t: a button that opens a tool here
 } ui_tile_t;
 
 static ui_tile_t s_ui[PER_PAGE];
@@ -176,6 +180,9 @@ static const char *icon_symbol(hub_icon_t ic)
     case HUB_IC_COVER: return LV_SYMBOL_UP LV_SYMBOL_DOWN;
     case HUB_IC_BELL:  return LV_SYMBOL_BELL;
     case HUB_IC_PLAY:  return LV_SYMBOL_PLAY;
+    case HUB_IC_CALC:  return LV_SYMBOL_KEYBOARD;
+    case HUB_IC_SPEAKER: return LV_SYMBOL_AUDIO;
+    case HUB_IC_CLOCK: return LV_SYMBOL_BELL;
     default:           return LV_SYMBOL_POWER;
     }
 }
@@ -283,6 +290,14 @@ static void flash_end(lv_timer_t *t)
     u->flash_timer = NULL;              // one-shot: LVGL deletes it after this
     lv_obj_set_style_bg_color(u->card, lv_color_hex(C_CARD), 0);
     u->seq--;                           // redraw from the model on the next watch
+}
+
+static void on_tool(lv_event_t *e)
+{
+    const ui_tile_t *u = lv_event_get_user_data(e);
+    if (u->tool == HUB_TOOL_CALC) calc_open();
+    else if (u->tool == HUB_TOOL_SPEAKER) speaker_open();
+    else if (u->tool == HUB_TOOL_CLOCK) clock_open();
 }
 
 static void on_press(lv_event_t *e)
@@ -526,6 +541,13 @@ static void update(ui_tile_t *u, const hub_tile_t *t, const hub_extra_t *X)
         break;
     }
     case HUB_BUTTON:
+        if (u->tool) {
+            char st[32] = "";
+            if (u->tool == HUB_TOOL_SPEAKER) snprintf(st, sizeof(st), "%s", hub_radio_playing());
+            else if (u->tool == HUB_TOOL_CLOCK) clock_status(st, sizeof(st));
+            set_text(u->sub, st[0] ? st : "Open");
+            break;
+        }
         if (!u->flash_timer)
             lv_obj_set_style_bg_color(u->card, lv_color_hex(t->ok && t->on ? C_CARD_ON : C_CARD), 0);
         lv_obj_set_style_text_color(lv_obj_get_child(u->card, 1),
@@ -564,6 +586,7 @@ static void update(ui_tile_t *u, const hub_tile_t *t, const hub_extra_t *X)
 static void build_tile(ui_tile_t *u, const hub_tile_t *t, const hub_extra_t *X)
 {
     u->kind = t->kind;
+    u->tool = t->tool;
     u->dimmable = t->dimmable;
     snprintf(u->entity, sizeof(u->entity), "%s", t->entity);
     u->w = tile_width(t->span);
@@ -648,7 +671,7 @@ static void build_tile(ui_tile_t *u, const hub_tile_t *t, const hub_extra_t *X)
         u->sub = label(u->card, &st_small, NULL);
         lv_obj_align(u->sub, LV_ALIGN_BOTTOM_LEFT, 0, 0);
         lv_obj_add_flag(u->card, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(u->card, on_press, LV_EVENT_CLICKED, u);
+        lv_obj_add_event_cb(u->card, t->tool ? on_tool : on_press, LV_EVENT_CLICKED, u);
         break;
     }
     case HUB_SENSOR:
@@ -1049,6 +1072,35 @@ static void watch(lv_timer_t *timer)
         ota_shown = op;
     }
 
+    // Tool tiles say what is going on (a timer counting down, the station
+    // playing), so they are redrawn every time round.
+    for (int i = 0; i < s_nui; i++)
+        if (s_ui[i].tool) update(&s_ui[i], &hub_layout()->tiles[s_ui[i].idx], NULL);
+
+    // A timer started from the house (an automation's had_timer).
+    int tsecs;
+    char tname[24];
+    if (hub_take_timer(&tsecs, tname, sizeof(tname))) clock_add_timer(tsecs, tname);
+
+    // An alert: the overlay card, for as long as the hub says (or a tap).
+    hub_alert_t al;
+    if (hub_take_alert(&al)) {
+        char now[8] = "";
+        if (netcfg_time_valid()) {
+            const time_t t = time(NULL);
+            struct tm tm;
+            localtime_r(&t, &tm);
+            strftime(now, sizeof(now), "%H:%M", &tm);
+        }
+        lv_label_set_text(lv_obj_get_child(s_overlay, 0), now);
+        lv_label_set_text(lv_obj_get_child(s_overlay, 1), al.title[0] ? al.title : "Announcement");
+        lv_label_set_text(lv_obj_get_child(s_overlay, 2), al.msg);
+        lv_obj_remove_flag(s_overlay, LV_OBJ_FLAG_HIDDEN);
+        lv_timer_set_period(s_overlay_timer, (al.seconds > 0 ? al.seconds : 15) * 1000);
+        lv_timer_reset(s_overlay_timer);
+        lv_timer_resume(s_overlay_timer);
+    }
+
     const int id_s = hub_take_identify();
     if (id_s) identify(id_s);
     char err[96];
@@ -1187,6 +1239,7 @@ void dashboard_build(lv_obj_t *scr, void (*on_settings)(void))
     lv_obj_t *big = label(s_overlay, NULL, UI.big);
     lv_obj_set_style_text_color(big, lv_color_hex(C_ACCENT), 0);
     lv_obj_set_style_text_align(label(s_overlay, &st_small, UI.body), LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_width(lv_obj_get_child(s_overlay, 2), UI.w * 85 / 100);     // an alert's message wraps
     s_overlay_timer = lv_timer_create(overlay_hide, 10000, NULL);
     lv_timer_pause(s_overlay_timer);
 
@@ -1238,4 +1291,5 @@ void dashboard_build(lv_obj_t *scr, void (*on_settings)(void))
 
     watch(NULL);
     lv_timer_create(watch, 100, NULL);
+    clock_init();                               // timers and alarms run whatever is on screen
 }

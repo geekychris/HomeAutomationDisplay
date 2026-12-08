@@ -25,6 +25,10 @@ Keys are short because the display parses them on a chip with ~50 KB free.
  "ota":1,"rst":"power","up":9}
 ```
 
+Since firmware 0.8.0 (protocol 3): `aud` is 1 on a display with a speaker,
+and the display takes `calc`, `speaker` and `clock` tiles and the alert,
+radio, timer and screen messages below.
+
 Since firmware 0.7.0: `ota` says the display takes over-the-air updates
 (the `ota` message below). `rst` is why it last started: `power`, `pin` (the
 reset button), `restart`, `panic` (a crash), `task_wdt` / `int_wdt` / `wdt`
@@ -53,6 +57,9 @@ done, about every 5 %), `ok` (written and checked; restarting into it) or
 {"t":"ota","st":"dl","pct":40}
 {"t":"ota","st":"fail","pct":12,"msg":"checksum mismatch"}
 ```
+
+**say**: the speaker tile's speech test: the hub speaks `msg` back on this
+display (an `alert` with speech). `{"t":"say","msg":"This is Kitchen."}`
 
 **act**: someone tapped something.
 
@@ -228,6 +235,32 @@ the old one after any reset before that.
 ```json
 {"t":"ota","path":"/fw/crowpanel_p4_9-0.7.1.bin","ver":"0.7.1","size":1782512,"sha":"9f2c…"}
 ```
+
+Protocol 3 adds to `layout`: `scr` (the screen, as in the `scr` message),
+`tz` (the house's time zone as a POSIX TZ string, e.g.
+`PST8PDT,M3.2.0,M11.1.0`) and, for a display with a speaker, `radio`: the
+stations, each a name and the path of its stream on the hub
+(`[{"n":"KEXP","p":"/stream/0.wav"}]`). Tiles of kind `calc`, `speaker` and
+`clock` open a tool on the display; older firmware is not sent them.
+
+**alert**: a banner (`ttl`, `msg`, for `s` seconds) and, on a display with
+a speaker, a built-in sound `snd` (chime, doorbell, alarm, timer, or "")
+and speech: a WAV at `path` on the hub, at `vol` % of the display's volume.
+
+```json
+{"t":"alert","snd":"doorbell","ttl":"Doorbell","msg":"Someone is at the front door","s":20,"vol":80,"path":"/audio/3fa1c2d4e5b6a798.wav"}
+```
+
+**play** / **stop**: the radio. `p` is a stream on the hub (a 16-bit PCM
+WAV with no end), `n` its name, `vol` (optional) sets the display's volume.
+`{"t":"play","p":"/stream/0.wav","n":"KEXP"}`, `{"t":"stop"}`
+
+**timer**: start a timer of `s` seconds called `n`. `{"t":"timer","s":720,"n":"Pasta"}`
+
+**scr**: the screen: `b` brightness while in use, `dim` after `idle`
+seconds untouched (0: never). Any of them. `{"t":"scr","b":60}`
+
+**wake**: full brightness now (motion in the room). `{"t":"wake"}`
 
 **error**: something went wrong, for a short message on screen.
 `{"t":"error","msg":"climate.house_heater has no mode 'cool'"}`

@@ -60,6 +60,11 @@ class ImageTests(unittest.TestCase):
             self.assertEqual(F.Firmware(Path(d)).images["crowpanel_p4_9"].version, "0.7.1")
             self.assertIsNone(fw.path("../displays.json"))
             self.assertIsNotNone(fw.path("cyd28-0.7.0.bin"))
+            # An image copied in under the release's name is served by that name.
+            (Path(d) / "home-automation-display-0.7.2-crowpanel_p4_9-app.bin").write_bytes(image(version="0.7.2"))
+            fw.scan()
+            self.assertEqual(fw.path("home-automation-display-0.7.2-crowpanel_p4_9-app.bin").name,
+                             "home-automation-display-0.7.2-crowpanel_p4_9-app.bin")
 
     def test_offer(self):
         with tempfile.TemporaryDirectory() as d:

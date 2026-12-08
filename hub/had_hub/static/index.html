@@ -132,6 +132,8 @@ footer { padding: 4px 20px 20px; font-size: 12px; color: var(--muted); text-alig
     <ul id="scenelist"></ul>
     <p class="small muted" id="noscenes">A scene sets several lights, switches and thermostats at once. Make one, then put it on a display's scene strip.</p>
     <button id="newscene" style="margin-top:6px">+ New scene</button>
+    <h2 class="next">Audio</h2>
+    <div id="audio"></div>
   </section>
 
   <section class="panel" id="editor"><div class="empty">Pick a display on the left.</div></section>
@@ -163,7 +165,7 @@ footer { padding: 4px 20px 20px; font-size: 12px; color: var(--muted); text-alig
 <footer>&copy; 2026 Chris Collins &middot; <a href="https://github.com/geekychris/HomeAutomationDisplay/blob/master/LICENSE" target="_blank" rel="noopener">MIT License</a></footer>
 
 <script>
-const KIND_ICON = { light: "💡", switch: "⏻", sensor: "📈", climate: "🌡", button: "▶", weather: "⛅", media: "🎵" };
+const KIND_ICON = { light: "💡", switch: "⏻", sensor: "📈", climate: "🌡", button: "▶", weather: "⛅", media: "🎵", calc: "🧮", speaker: "🔊", clock: "⏰" };
 const DOMAIN_ICON = { fan: "🌀", cover: "🪟", lock: "🔒", automation: "⚙", person: "🧍", weather: "⛅", scene: "🎬", script: "📜" };
 const iconOf = e => DOMAIN_ICON[e?.domain] || KIND_ICON[e?.kind] || "?";
 // Relative to the page, so the hub works behind Home Assistant's ingress (/api/hassio_ingress/<token>/).
@@ -189,7 +191,7 @@ let scenes = [], selScene = null, sdraft = null, sdirty = false;
 async function api(method, url, body) {
   const r = await fetch(url.replace(/^\//, ""), { method, headers: { "content-type": "application/json" }, body: body && JSON.stringify(body) });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.err || r.statusText);
+  if (!r.ok) throw new Error(j.error || j.err || r.statusText);
   return j;
 }
 
@@ -269,6 +271,7 @@ function renderEditor() {
     renderFirmware(d),
     ...draft.pages.map((p, pi) => renderPage(p, pi)),
     renderStrip(),
+    renderScreenSound(d),
     h("div", { class: "row", style: "margin-top:12px" },
       h("button", { onclick: addPage, disabled: draft.pages.length >= info.limits.pages }, "+ Page"),
       others.length ? h("select", { onchange: e => { copyFrom(e.target.value); e.target.value = ""; } },
@@ -385,6 +388,113 @@ async function update(d) {
   try { await api("POST", `/api/displays/${d.id}/update`); say(`Updating ${d.name || d.id}…`); }
   catch (err) { say(err.message, true); }
 }
+// ------------------------------------------------------------ screen & sound (per display)
+// Kept apart from the layout: its own Save, and a draft per display that
+// survives the editor being redrawn by live updates.
+const ssDraft = {};
+function renderScreenSound(d) {
+  const ss = ssDraft[d.id] ||= {
+    screen: { ...(d.screen || {}) },
+    quiet: d.quiet ? { ...d.quiet } : null,
+    dirty: false,
+  };
+  const scr = ss.screen;
+  const changed = () => { ss.dirty = true; saveBtn.disabled = false; };
+  const num = (k, lo, hi, opts = {}) => h("input", { type: "number", min: lo, max: hi, value: scr[k] ?? "", style: "width:64px",
+    placeholder: opts.placeholder || "", oninput: e => { scr[k] = e.target.value === "" ? null : Number(e.target.value); changed(); } });
+  const pick = (k, filter, none) => h("select", { onchange: e => { scr[k] = e.target.value; changed(); } },
+    h("option", { value: "" }, none),
+    ...Object.values(entities).filter(filter).sort((a, b) => nameOf(a.entity_id).localeCompare(nameOf(b.entity_id)))
+      .map(e => h("option", { value: e.entity_id, selected: scr[k] === e.entity_id }, `${nameOf(e.entity_id)} (${e.state}${e.attributes.unit_of_measurement || ""})`)));
+  const isLux = e => e.attributes.device_class === "illuminance" || /lx|lux/.test(e.attributes.unit_of_measurement || "");
+  const isMotion = e => e.domain === "binary_sensor" && ["motion", "occupancy", "presence"].includes(e.attributes.device_class);
+  const quietOn = !!ss.quiet;
+  const q = ss.quiet || { from: "22:00", to: "07:00", volume: 20 };
+  const saveBtn = h("button", { disabled: !ss.dirty, onclick: async () => {
+    try {
+      await api("PUT", `/api/displays/${d.id}/settings`, { screen: scr, quiet: ss.quiet });
+      delete ssDraft[d.id];
+      say("Screen and sound settings saved — the display has them.");
+    } catch (err) { say(err.message, true); }
+  } }, "Save screen & sound");
+  const old = (d.info?.fw || "0").split(".").map(Number);
+  const tooOld = old[0] === 0 && old[1] < 8;
+  return h("details", { class: "grp", open: ss.dirty || undefined, style: "margin-top:12px" },
+    h("summary", {}, h("span", { class: "caret" }, "▶"), h("span", { class: "gname" }, "Screen & sound")),
+    tooOld ? h("p", { class: "small muted" }, "Needs firmware 0.8.0 or later on this display.") : null,
+    h("div", { class: "opts-row" },
+      h("label", {}, "Brightness ", h("input", { type: "range", min: 5, max: 100, value: scr.bright ?? 80,
+        oninput: e => { scr.bright = Number(e.target.value); e.target.nextSibling.textContent = ` ${scr.bright}%`; changed(); } }),
+        h("span", {}, ` ${scr.bright ?? 80}%`))),
+    h("div", { class: "opts-row" },
+      h("label", {}, "Dim to ", num("dim", 0, 100), "% after "),
+      h("select", { onchange: e => { scr.idle_min = Number(e.target.value); changed(); } },
+        ...[[0, "never"], [1, "1 minute"], [2, "2 minutes"], [5, "5 minutes"], [10, "10 minutes"], [30, "30 minutes"]]
+          .map(([v, t]) => h("option", { value: v, selected: (scr.idle_min || 0) === v }, t))),
+      h("span", { class: "small muted" }, "untouched; a touch wakes it")),
+    h("div", { class: "opts-row" },
+      h("label", { title: "Brightness after sunset (Home Assistant's sun), or the low end when following a light sensor" },
+        "At night ", num("night", 0, 100, { placeholder: "same" }), "%")),
+    h("div", { class: "opts-row" }, h("label", {}, "Follow light sensor ", pick("lux", isLux, "— none —"))),
+    h("div", { class: "opts-row" }, h("label", {}, "Wake on motion ", pick("motion", isMotion, "— none —"))),
+    h("div", { class: "opts-row" },
+      h("label", {}, h("input", { type: "checkbox", checked: quietOn || undefined,
+        onchange: e => { ss.quiet = e.target.checked ? q : null; changed(); renderEditor(); } }), " Quiet hours"),
+      quietOn ? h("span", {},
+        h("input", { type: "time", value: q.from, oninput: e => { ss.quiet.from = e.target.value; changed(); } }), " to ",
+        h("input", { type: "time", value: q.to, oninput: e => { ss.quiet.to = e.target.value; changed(); } }),
+        " alerts at most ", h("input", { type: "number", min: 0, max: 100, value: q.volume, style: "width:56px",
+          oninput: e => { ss.quiet.volume = Number(e.target.value); changed(); } }), "%") : null),
+    h("div", { class: "row", style: "margin-top:6px" }, saveBtn));
+}
+
+// ------------------------------------------------------------ audio (the whole hub)
+let stations = [], stationsDirty = false;
+async function loadRadio() {
+  try { stations = (await api("GET", "/api/radio")).stations.map(s => ({ ...s })); } catch { stations = []; }
+  renderAudio();
+}
+function renderAudio() {
+  const box = $("#audio");
+  if (!box) return;
+  const speakers = displays.filter(d => d.online);
+  const text = h("textarea", { rows: 2, placeholder: "Something to say, e.g. Dinner is ready", style: "width:100%;box-sizing:border-box" });
+  const where = h("select", {}, h("option", { value: "all" }, "Every display"),
+    ...speakers.map(d => h("option", { value: d.id }, d.name || d.info?.name || d.id)));
+  const sound = h("select", {}, ...["chime", "doorbell", "alarm", "timer", "none"].map(s => h("option", { value: s }, s === "none" ? "no sound" : s)));
+  const vol = h("input", { type: "number", min: 0, max: 100, value: 80, style: "width:56px", title: "Volume, of the display's own" });
+  const speak = async () => {
+    try {
+      const r = await api("POST", "/api/alert", { display: where.value, message: text.value, sound: sound.value, volume: Number(vol.value) });
+      say(r.displays.length ? `Sent to ${r.displays.length} display(s)${r.speech ? ", with speech" : ""}.` : "No display is connected.");
+    } catch (err) { say(err.message, true); }
+  };
+  const markDirty = () => { stationsDirty = true; saveSt.disabled = false; };
+  const saveSt = h("button", { disabled: !stationsDirty, onclick: async () => {
+    try { stations = (await api("PUT", "/api/radio", { stations })).stations; stationsDirty = false; say("Stations saved."); renderAudio(); }
+    catch (err) { say(err.message, true); }
+  } }, "Save stations");
+  const tryOn = h("select", {}, ...speakers.map(d => h("option", { value: d.id }, d.name || d.id)));
+  box.replaceChildren(
+    h("p", { class: "small muted" }, "Say something on the displays with a speaker (Home Assistant's text-to-speech), or just ring a sound."),
+    text,
+    h("div", { class: "opts-row" }, where, sound, vol, h("button", { onclick: speak }, "Speak")),
+    h("h3", { class: "small", style: "margin:12px 0 4px" }, "Radio stations"),
+    ...stations.map((st, i) => h("div", { class: "row", style: "gap:4px;margin:2px 0" },
+      h("input", { value: st.name, placeholder: "Name", style: "width:110px", oninput: e => { st.name = e.target.value; markDirty(); } }),
+      h("input", { value: st.url, placeholder: "https://… stream URL", style: "flex:1;min-width:120px", oninput: e => { st.url = e.target.value; markDirty(); } }),
+      speakers.length ? h("button", { class: "icon", title: "Play it on the display picked below", onclick: async () => {
+        try { await api("POST", "/api/play", { display: tryOn.value, station: i + 1 }); } catch (err) { say(err.message, true); }
+      } }, "▶") : null,
+      h("button", { class: "icon", title: "Remove", onclick: () => { stations.splice(i, 1); markDirty(); renderAudio(); } }, "✕"))),
+    h("div", { class: "opts-row" },
+      h("button", { disabled: stations.length >= 8, onclick: () => { stations.push({ name: "", url: "" }); markDirty(); renderAudio(); } }, "+ Station"),
+      saveSt,
+      speakers.length ? h("span", { class: "small muted" }, "▶ plays on ", tryOn, " ",
+        h("button", { class: "linkish", onclick: () => api("POST", "/api/stop", { display: tryOn.value }) }, "stop")) : null),
+    h("p", { class: "small muted" }, "Automations: fire had_alert (message, sound, volume, display), had_play (station or url), had_stop or had_timer (minutes, name)."));
+}
+
 async function identify() {
   try { await api("POST", `/api/displays/${selected}/identify`); say("Look for the display showing its id."); }
   catch (err) { say(err.message, true); }
@@ -943,6 +1053,7 @@ function connectLive() {
       displays = m.displays;
       if (selected && !displays.find(d => d.id === selected)) { selected = null; draft = null; dirty = false; }
       renderDisplays();
+      if (!stationsDirty) renderAudio();
       if (!dirty) select(selected);       // with unsaved edits, leave the editor alone
     } else if (m.t === "scenes") {
       scenes = m.scenes;
@@ -991,6 +1102,7 @@ async function loadEntities() {
   $("#newscene").addEventListener("click", newScene);
   await loadEntities();
   connectLive();
+  loadRadio();
   // Home Assistant can come and go (restarts, updates): keep the banner true,
   // and reload the entity list when it comes back.
   setInterval(async () => {

@@ -2,6 +2,7 @@
 #include "board_def.h"
 #include "sdkconfig.h"
 #include "driver/gpio.h"
+#include "driver/ledc.h"
 #include "driver/spi_master.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
@@ -83,8 +84,17 @@ static esp_err_t lcd_init(esp_lcd_panel_io_handle_t *io, esp_lcd_panel_handle_t 
 
 lv_display_t *board_display_start(void)
 {
-    gpio_config_t bl = { .pin_bit_mask = 1ULL << BOARD.bl, .mode = GPIO_MODE_OUTPUT };
-    gpio_config(&bl);
+    // The backlight on PWM, so it can dim.
+    const ledc_timer_config_t t = {
+        .speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = LEDC_TIMER_10_BIT,
+        .timer_num = LEDC_TIMER_0, .freq_hz = 5000, .clk_cfg = LEDC_AUTO_CLK,
+    };
+    const ledc_channel_config_t c = {
+        .gpio_num = BOARD.bl, .speed_mode = LEDC_LOW_SPEED_MODE, .channel = LEDC_CHANNEL_0,
+        .timer_sel = LEDC_TIMER_0, .duty = BOARD.bl_low ? 1023 : 0,
+    };
+    ledc_timer_config(&t);
+    ledc_channel_config(&c);
     board_backlight(false);
 
     esp_lcd_panel_io_handle_t io;
@@ -108,4 +118,20 @@ lv_display_t *board_display_start(void)
     return d;
 }
 
-void board_backlight(bool on) { gpio_set_level(BOARD.bl, on != BOARD.bl_low); }
+static int s_level = 100;
+
+static void set_duty(int pct)
+{
+    uint32_t duty = (uint32_t)pct * 1023 / 100;
+    if (BOARD.bl_low) duty = 1023 - duty;
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty);
+    ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+}
+
+void board_backlight(bool on) { set_duty(on ? s_level : 0); }
+
+void board_backlight_level(int pct)
+{
+    s_level = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+    set_duty(s_level);
+}

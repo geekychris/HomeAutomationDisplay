@@ -1,4 +1,4 @@
-"""Entities the hub makes itself: stock prices and exchange rates.
+"""Entities the hub makes itself: stock prices, exchange rates and tools.
 
 They sit beside Home Assistant's entities, so the admin page lists them and
 any tile can show them: a plain tile (price, and the day's change in green
@@ -6,6 +6,9 @@ or red), a graph (the price over the last day or week) or a gauge.
 
     stock.intu      Intuit, in USD
     fx.usd_mxn      how many Mexican pesos a US dollar buys
+    tool.calculator a calculator tile, which opens on the display (firmware 0.8.0)
+    tool.speaker    volume, test sounds and the radio (displays with a speaker)
+    tool.clock      timers, alarms and a stopwatch
 
 The symbols come from the add-on's options (`stocks`, `currencies`) or the
 command line. Prices come from Yahoo Finance's chart API, which needs no
@@ -27,7 +30,9 @@ log = logging.getLogger(__name__)
 CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
 HEADERS = {"User-Agent": "Mozilla/5.0 (had_hub)"}
 POLL_S = 5 * 60
-FEED_DOMAINS = {"stock", "fx"}
+FEED_DOMAINS = {"stock", "fx", "tool"}
+# Always there: tiles that open something on the display rather than act.
+TOOLS = {"tool.calculator": "Calculator", "tool.speaker": "Speaker", "tool.clock": "Clock"}
 STOCK = re.compile(r"^[A-Z0-9.\-^]{1,12}$")
 CURRENCY = re.compile(r"^([A-Z]{3})[/ _-]?([A-Z]{3})$")
 
@@ -121,6 +126,8 @@ class Feeds:
         for entity_id, symbol in symbols.items():     # listed at once, filled in by the first poll
             self.states[entity_id] = EntityState(entity_id, "unavailable",
                                                  {"friendly_name": symbol, "symbol": symbol})
+        for entity_id, name in TOOLS.items():
+            self.states[entity_id] = EntityState(entity_id, "on", {"friendly_name": name})
 
     def _session(self):
         if self._session_factory:
@@ -183,6 +190,8 @@ class Feeds:
         """Prices for a graph: up to a day from the regular poll (5 minutes);
         up to 5 days at 15 minutes and longer at an hour, fetched when a
         graph asks and kept 15 minutes / an hour."""
+        if entity_id not in self.symbols:
+            return []
         span = end - start
         if span <= 86400:
             pts = self.points.get(entity_id, [])
@@ -249,3 +258,13 @@ class WithFeeds(Backend):
 
     async def forecast(self, entity_id: str):
         return await self.inner.forecast(entity_id)
+
+    # Alerts: from the house (HA events) and speech (HA's text-to-speech).
+    def subscribe_alerts(self, listener) -> None:
+        self.inner.subscribe_alerts(listener)
+
+    async def tts_wav(self, message: str, engine: str | None = None) -> bytes | None:
+        return await self.inner.tts_wav(message, engine)
+
+    def time_zone(self) -> str | None:
+        return self.inner.time_zone()

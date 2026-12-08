@@ -58,6 +58,20 @@ class Backend:
         templow, ...). Empty if there is none."""
         return []
 
+    def subscribe_alerts(self, listener: Callable[[dict], None]) -> None:
+        """Call `listener(data)` for each event the house sends displays
+        (Home Assistant: had_alert, had_play, had_stop; data["_event"] says
+        which). Backends without events ignore it."""
+
+    async def tts_wav(self, message: str, engine: str | None = None) -> bytes | None:
+        """Speech for `message`: a 16 kHz, 16-bit mono WAV, or None if this
+        backend cannot make speech."""
+        return None
+
+    def time_zone(self) -> str | None:
+        """The house's time zone (IANA name, "Europe/London"), or None."""
+        return None
+
     # For subclasses: record a state and tell listeners if it changed.
     def _set(self, entity_id: str, state: str, attributes: dict) -> None:
         old = self._states.get(entity_id)

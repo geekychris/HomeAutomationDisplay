@@ -73,6 +73,15 @@ weather integration that offers a daily forecast works.
 next, and the volume. The play button shows pause while it plays. A player
 that cannot skip or set the volume answers with an error on screen.
 
+## Tools: calculator, speaker, clock
+
+Three tiles that open something on the display itself (firmware 0.8.0):
+put `tool.calculator`, `tool.speaker` or `tool.clock` on a page like any
+entity. The calculator works like a phone's. The speaker tile (displays
+with a speaker only) has the volume, test sounds and the radio; the clock
+tile has timers, alarms and a stopwatch, and shows what is running. See
+[alerts.md](alerts.md).
+
 ## Stocks and exchange rates
 
 The hub can make entities of its own for stock prices and exchange rates.
