@@ -15,3 +15,14 @@ configuration:
       LAN address; set it if the host has several.
   log_level:
     name: Log level
+  auto_update:
+    name: Update displays automatically
+    description: >-
+      Install newer firmware on a display as soon as it connects. Off: the
+      admin page shows an Update button for each display that has newer
+      firmware available.
+  firmware_download:
+    name: Download firmware from GitHub
+    description: >-
+      At start, fetch the display firmware released with this version of the
+      hub. Off: only images you upload on the admin page are offered.

@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Build the display firmware, and for each board a single image you can flash
-# at 0x0 with esptool or a web flasher:
-#   dist/home-automation-display-<version>-<board>.bin
+# Build the display firmware, and for each board:
+#   dist/home-automation-display-<version>-<board>.bin       one image to flash at 0x0
+#                                                            (esptool or a web flasher)
+#   dist/home-automation-display-<version>-<board>-app.bin   the app alone, for
+#                                                            over-the-air updates: the hub
+#                                                            serves it, or upload it there
 #   scripts/build-firmware.sh              every board
 #   scripts/build-firmware.sh st7796r      one (cyd, st7796r, sunton35c, crowpanel_p4_9)
 # crowpanel_p4_9 (the 9" ESP32-P4) builds with ESP-IDF rather than PlatformIO
@@ -30,17 +33,24 @@ for board in "${BOARDS[@]}"; do
         BOARD=$board scripts/idf.sh build
         b=build-$board
         out=dist/home-automation-display-${version}-${board}.bin
-        # The P4's bootloader sits at 0x2000, not 0x1000.
-        "${ESPTOOL[@]}" --chip esp32p4 merge_bin -o "$out" --flash_mode dio --flash_size 16MB \
-            0x2000 "$b/bootloader/bootloader.bin" 0x8000 "$b/partition_table/partition-table.bin" \
-            0x10000 "$b/home_automation_display.bin"
-        echo "built $out"
+        # The P4's bootloader sits at 0x2000, not 0x1000. ESP-IDF's own esptool:
+        # PlatformIO's is too old to know the P4.
+        (
+            # shellcheck disable=SC1091
+            source "${IDF_PATH:-$HOME/esp/esp-idf}/export.sh" >/dev/null
+            esptool.py --chip esp32p4 merge_bin -o "$out" --flash_mode dio --flash_size 16MB \
+                0x2000 "$b/bootloader/bootloader.bin" 0x8000 "$b/partition_table/partition-table.bin" \
+                0x20000 "$b/home_automation_display.bin"
+        )
+        cp "$b/home_automation_display.bin" "${out%.bin}-app.bin"
+        echo "built $out and ${out%.bin}-app.bin"
         continue
     fi
     "$PIO" run -e "$board"
     b=.pio/build/$board
     out=dist/home-automation-display-${version}-${board}.bin
     "${ESPTOOL[@]}" --chip esp32 merge_bin -o "$out" --flash_mode dio --flash_size 4MB \
-        0x1000 "$b/bootloader.bin" 0x8000 "$b/partitions.bin" 0x10000 "$b/firmware.bin"
-    echo "built $out"
+        0x1000 "$b/bootloader.bin" 0x8000 "$b/partitions.bin" 0x20000 "$b/firmware.bin"
+    cp "$b/firmware.bin" "${out%.bin}-app.bin"
+    echo "built $out and ${out%.bin}-app.bin"
 done

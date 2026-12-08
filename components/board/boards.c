@@ -4,11 +4,19 @@
 #include "board_def.h"
 #include "sdkconfig.h"
 
+// The board's id, also written into the image as "HADBOARD:<id>" (below), so
+// an over-the-air update can tell which board an image was built for.
+#define BOARD_ID_CYD28          "cyd28"
+#define BOARD_ID_ST7796R        "st7796r"
+#define BOARD_ID_SUNTON35C      "sunton35c"
+#define BOARD_ID_CROWPANEL_P4_9 "crowpanel_p4_9"
+
 #if CONFIG_HAD_BOARD_CYD28
+#define BOARD_ID BOARD_ID_CYD28
 // ESP32-2432S028R "Cheap Yellow Display" and clones (ELEGOO E32R28T).
 // ILI9341 240x320, XPT2046 resistive touch on pins of its own.
 const board_def_t BOARD = {
-    .info = { "cyd28", "2.8\" Cheap Yellow Display", 320, 240 },
+    .info = { BOARD_ID_CYD28, "2.8\" Cheap Yellow Display", 320, 240 },
     .lcd = LCD_ILI9341, .sclk = 14, .mosi = 13, .miso = -1, .cs = 15, .dc = 2, .rst = -1,
     .pclk_mhz = 40, .bgr = true, .swap_xy = true,
     .bl = 21,
@@ -25,17 +33,19 @@ const board_def_t BOARD = {
     .pclk_mhz = 40, .bgr = true, .swap_xy = true, .bl = 27
 
 #if CONFIG_HAD_BOARD_ST7796R
+#define BOARD_ID BOARD_ID_ST7796R
 // The resistive ones: XPT2046 on the LCD's SPI bus, CS 33, pen IRQ 36.
 const board_def_t BOARD = {
-    .info = { "st7796r", "3.5\"/4.0\" ST7796 (resistive)", 480, 320 },
+    .info = { BOARD_ID_ST7796R, "3.5\"/4.0\" ST7796 (resistive)", 480, 320 },
     ST7796_PANEL,
     .touch = TOUCH_XPT2046_SPI, .t_cs = 33, .t_irq = 36,
 };
 #else
+#define BOARD_ID BOARD_ID_SUNTON35C
 // The capacitive one: GT911 on I2C. Its INT pin is not reliably connected,
 // so it is polled, and touch.c asks both of its possible addresses.
 const board_def_t BOARD = {
-    .info = { "sunton35c", "3.5\" Sunton ESP32-3248S035C", 480, 320 },
+    .info = { BOARD_ID_SUNTON35C, "3.5\" Sunton ESP32-3248S035C", 480, 320 },
     ST7796_PANEL,
     .touch = TOUCH_GT911, .t_sda = 33, .t_scl = 32, .t_int = -1, .t_rst = 25,
     .t_x_max = 320, .t_y_max = 480, .t_swap_xy = true,
@@ -43,12 +53,13 @@ const board_def_t BOARD = {
 #endif
 
 #elif CONFIG_HAD_BOARD_CROWPANEL_P4_9
+#define BOARD_ID BOARD_ID_CROWPANEL_P4_9
 // Elecrow CrowPanel Advanced 9" ESP32-P4 HMI. EK79007 1024x600 on two MIPI
 // DSI lanes (board_dsi.c), already landscape. GT911 touch on I2C, reporting
 // screen coordinates. Backlight: the boost converter's enable on GPIO 31.
 // From Elecrow's demos and schematics (github.com/Elecrow-RD, V1.0-V1.2).
 const board_def_t BOARD = {
-    .info = { "crowpanel_p4_9", "9\" CrowPanel Advanced ESP32-P4", 1024, 600 },
+    .info = { BOARD_ID_CROWPANEL_P4_9, "9\" CrowPanel Advanced ESP32-P4", 1024, 600 },
     .lcd = LCD_EK79007, .rst = 41, .bl = 31,
     .touch = TOUCH_GT911, .t_sda = 45, .t_scl = 46, .t_int = 42, .t_rst = 40,
     .t_x_max = 1024, .t_y_max = 600,
@@ -57,3 +68,7 @@ const board_def_t BOARD = {
 #else
 #error "No board entry for the board chosen in menuconfig"
 #endif
+
+// ota.c refuses an image without this board's tag; the hub reads it to know
+// which board an uploaded image is for.
+__attribute__((used)) const char had_board_tag[] = "HADBOARD:" BOARD_ID;

@@ -15,6 +15,7 @@
 #include "driver/gpio.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_task_wdt.h"
 #include "esp_lvgl_port.h"
 #include "lvgl.h"
 
@@ -44,8 +45,15 @@ static void on_calibrate(lv_event_t *e) { calibrate_begin(); }
 
 // ---------------------------------------------------------------- refresh
 
+// The UI task feeds the task watchdog from this 1 s timer. If the UI stops
+// (a deadlock, a display that never finishes a frame) for
+// CONFIG_ESP_TASK_WDT_TIMEOUT_S, the watchdog panics: a core dump, then a
+// restart, rather than a frozen screen.
+static esp_task_wdt_user_handle_t s_wdt;
+
 static void tick(lv_timer_t *t)
 {
+    if (s_wdt) esp_task_wdt_reset_user(s_wdt);
     if (lv_screen_active() != s_setup) return;      // only Setup shows these
     char line[96];
     netcfg_summary(line, sizeof(line));
@@ -272,6 +280,7 @@ esp_err_t display_start(void)
     s_setup = lv_obj_create(NULL);
     lv_obj_set_style_pad_all(s_setup, PX(8), 0);
     build_setup(s_setup);
+    if (esp_task_wdt_add_user("ui", &s_wdt) != ESP_OK) s_wdt = NULL;
     lv_timer_create(tick, 1000, NULL);
     lv_timer_create(boot_button, 50, NULL);
     if (!board_touch_calibrated()) calibrate_begin();

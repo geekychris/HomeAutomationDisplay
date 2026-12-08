@@ -26,6 +26,7 @@ from aiohttp import web
 
 from . import __version__
 from .backends import HomeAssistantBackend, MockBackend
+from .firmware import Firmware
 from .registry import Registry
 from .server import Hub, advertise, lan_ip, make_app, unadvertise
 
@@ -77,6 +78,13 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--no-mdns", action="store_true", help="do not advertise the hub on the LAN")
     p.add_argument("--advertise-ip", default=os.environ.get("HUB_ADVERTISE_IP"),
                    help="address to advertise (default: this machine's LAN address)")
+    p.add_argument("--firmware-dir", default=os.environ.get("HUB_FIRMWARE_DIR"),
+                   help="where firmware images for over-the-air updates are kept "
+                        "(default: 'firmware' beside the layouts)")
+    p.add_argument("--auto-update", action="store_true", default=None,
+                   help="install newer firmware on displays as soon as they connect")
+    p.add_argument("--no-firmware-download", action="store_true",
+                   help="do not fetch this version's firmware from GitHub at start")
     p.add_argument("-v", "--verbose", action="store_true")
     p.add_argument("--version", action="version", version=f"had_hub {__version__}")
     args = p.parse_args(argv)
@@ -115,7 +123,13 @@ def main(argv: list[str] | None = None) -> None:
         backend = HomeAssistantBackend(args.ha_url, token, verify_ssl=not args.no_verify_ssl)
         config = args.config or "hub-data/displays.json"
 
-    hub = Hub(backend, Registry(config), admin_allowed=admin_allowed)
+    # Firmware for over-the-air updates, beside the layouts (/data/firmware
+    # as an add-on). As an add-on, the options decide; otherwise the flags.
+    firmware = Firmware(Path(args.firmware_dir) if args.firmware_dir else Path(config).parent / "firmware")
+    auto_update = bool(opts.get("auto_update", False)) if args.auto_update is None else True
+    fetch = bool(opts.get("firmware_download", True)) and not args.no_firmware_download
+    hub = Hub(backend, Registry(config), admin_allowed=admin_allowed,
+              firmware=firmware, auto_update=auto_update, fetch_firmware=fetch)
     app = make_app(hub)
 
     async def run() -> None:

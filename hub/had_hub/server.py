@@ -23,6 +23,7 @@ from aiohttp import WSMsgType, web
 
 from . import __version__
 from . import entities as E
+from . import firmware as F
 from . import scenes as S
 from . import widgets as W
 from .backends.base import Backend
@@ -34,8 +35,13 @@ PROTO = 2
 FORECAST_EVERY = 30 * 60        # seconds between forecast refreshes
 REFRESH_TICK = 30               # how often the refresher looks for graphs that are due
 STATIC = Path(__file__).parent / "static"
-# Open to everyone even when the admin side is restricted.
+# Open to everyone even when the admin side is restricted: displays need
+# these (/fw/ is where they download firmware).
 PUBLIC_PATHS = {"/ws", "/virtual"}
+PUBLIC_PREFIXES = ("/static/", "/fw/")
+# Reasons a display gives for its last start that mean it crashed or hung.
+CRASHES = {"panic": "a crash", "task_wdt": "a hang (watchdog)", "int_wdt": "a hang (watchdog)",
+           "wdt": "a hang (watchdog)", "brownout": "a power dip (brownout)"}
 
 
 class DisplaySession:
@@ -54,6 +60,7 @@ class DisplaySession:
             self.proto = 1
         self.points = W.points_for(hello.get("w") if isinstance(hello.get("w"), int) else None)
         self.due: dict[tuple, float] = {}   # graph/forecast -> when to send it again
+        self.ota: dict | None = None        # the last update progress it reported
         self._queue: asyncio.Queue = asyncio.Queue(maxsize=256)
         self._writer = asyncio.create_task(self._write())
 
@@ -77,9 +84,14 @@ class DisplaySession:
 
 class Hub:
     def __init__(self, backend: Backend, registry: Registry,
-                 admin_allowed: Callable[[str | None], bool] | None = None) -> None:
+                 admin_allowed: Callable[[str | None], bool] | None = None,
+                 firmware: F.Firmware | None = None, auto_update: bool = False,
+                 fetch_firmware: bool = False) -> None:
         self.backend = backend
         self.registry = registry
+        self.firmware = firmware
+        self.auto_update = auto_update
+        self.fetch_firmware = fetch_firmware
         # None: anyone may use the admin page. Otherwise called with the
         # client's address.
         self.admin_allowed = admin_allowed
@@ -295,7 +307,15 @@ class Hub:
         session = DisplaySession(display_id, ws, hello)
         self.sessions[display_id] = session
         log.info("display %s connected from %s (fw %s)", display_id, hello["ip"], hello.get("fw"))
+        if hello.get("rst") in CRASHES:
+            log.warning("display %s restarted after %s (%s), %ss ago", display_id,
+                        CRASHES[hello["rst"]], hello["rst"], hello.get("up", "?"))
+        if hello.get("rb"):
+            log.warning("display %s: firmware %s did not work there and was rolled back to %s",
+                        display_id, hello["rb"], hello.get("fw"))
         self.push_layout(display_id)
+        if self.auto_update:
+            self.start_update(display_id)
         self._admin_displays()
         try:
             async for msg in ws:
@@ -350,8 +370,74 @@ class Hub:
                 log.info("%s saved scene %s", s.id, name)
                 note = f"Saved {name}" + (f" ({len(skipped)} unavailable, kept)" if skipped else "")
                 s.send({"t": "note", "msg": E.clip(note, 80)})
+        elif t == "ota":
+            st = m.get("st")
+            s.ota = {"st": st, "pct": m.get("pct"), "msg": m.get("msg"), "at": time.time()}
+            if st == "fail":
+                log.warning("display %s: update failed: %s", s.id, m.get("msg"))
+            elif st == "ok":
+                log.info("display %s: update written, restarting", s.id)
+            self._admin_displays()
         elif t == "ping":
             s.send({"t": "pong"})
+
+    # ------------------------------------------------------------ firmware updates
+
+    def update_offer(self, display_id: str) -> F.Image | None:
+        info = self.registry.displays().get(display_id, {}).get("info", {})
+        s = self.sessions.get(display_id)
+        return self.firmware.offer(s.hello if s else info) if self.firmware else None
+
+    def start_update(self, display_id: str) -> F.Image | None:
+        """Tell a connected display to install the image offered to it."""
+        s = self.sessions.get(display_id)
+        img = self.update_offer(display_id)
+        if not s or not img:
+            return None
+        if s.ota and s.ota.get("st") == "dl" and time.time() - s.ota.get("at", 0) < 60:
+            return img                          # already on its way
+        log.info("display %s: updating firmware %s -> %s", display_id, s.hello.get("fw"), img.version)
+        s.ota = {"st": "start", "pct": 0, "msg": None, "at": time.time()}
+        s.send({"t": "ota", "path": f"/fw/{img.path.name}", "ver": img.version,
+                "size": img.size, "sha": img.sha256})
+        self._admin_displays()
+        return img
+
+    async def firmware_get(self, request: web.Request) -> web.StreamResponse:
+        path = self.firmware.path(request.match_info["name"]) if self.firmware else None
+        if not path:
+            raise web.HTTPNotFound(text="no such firmware")
+        return web.FileResponse(path, headers={"Content-Type": "application/octet-stream"})
+
+    async def api_firmware(self, request: web.Request) -> web.Response:
+        return web.json_response({"images": self.firmware.json() if self.firmware else [],
+                                  "auto_update": self.auto_update})
+
+    async def api_firmware_post(self, request: web.Request) -> web.Response:
+        if not self.firmware:
+            return web.json_response({"error": "firmware updates are off"}, status=409)
+        if request.content_type.startswith("multipart/"):
+            data = b""
+            async for part in (await request.multipart()):
+                if part.name == "file":
+                    data = await part.read(decode=False)
+        else:
+            data = await request.read()
+        try:
+            img = self.firmware.add(data)
+        except F.FirmwareError as err:
+            return web.json_response({"error": str(err)}, status=400)
+        self._admin_displays()
+        return web.json_response(img.json())
+
+    async def api_display_update(self, request: web.Request) -> web.Response:
+        display_id = request.match_info["display_id"]
+        if display_id not in self.sessions:
+            return web.json_response({"error": "that display is not connected"}, status=409)
+        img = self.start_update(display_id)
+        if not img:
+            return web.json_response({"error": "no newer firmware for that display"}, status=409)
+        return web.json_response({"ok": True, "version": img.version})
 
     # ------------------------------------------------------------ admin
 
@@ -362,7 +448,9 @@ class Hub:
             out.append({"id": display_id, "name": d.get("name", ""), "pages": d.get("pages", []),
                         "scenes": d.get("scenes", []),
                         "info": d.get("info", {}), "last_seen": d.get("last_seen"),
-                        "online": bool(s), "since": s.since if s else None})
+                        "online": bool(s), "since": s.since if s else None,
+                        "update": (img.version if (img := self.update_offer(display_id)) else None),
+                        "ota": s.ota if s else None})
         return out
 
     def _admin_broadcast(self, msg: dict) -> None:
@@ -544,12 +632,13 @@ def make_app(hub: Hub) -> web.Application:
     @web.middleware
     async def guard(request: web.Request, handler):
         if (hub.admin_allowed and request.path not in PUBLIC_PATHS
-                and not request.path.startswith("/static/") and not hub.admin_allowed(request.remote)):
+                and not request.path.startswith(PUBLIC_PREFIXES) and not hub.admin_allowed(request.remote)):
             raise web.HTTPForbidden(text="The hub's admin page is only open through Home Assistant "
                                          "(Settings > Add-ons > Display Hub > Open web UI).")
         return await handler(request)
 
-    app = web.Application(middlewares=[guard])
+    # Big enough for a firmware upload.
+    app = web.Application(middlewares=[guard], client_max_size=F.MAX_IMAGE + 64 * 1024)
 
     def page(name):
         async def handler(request):
@@ -569,6 +658,10 @@ def make_app(hub: Hub) -> web.Application:
         web.put("/api/displays/{display_id}", hub.api_display_put),
         web.delete("/api/displays/{display_id}", hub.api_display_delete),
         web.post("/api/displays/{display_id}/identify", hub.api_identify),
+        web.post("/api/displays/{display_id}/update", hub.api_display_update),
+        web.get("/api/firmware", hub.api_firmware),
+        web.post("/api/firmware", hub.api_firmware_post),
+        web.get("/fw/{name}", hub.firmware_get),
         web.get("/api/scenes", hub.api_scenes),
         web.post("/api/scenes", hub.api_scene_post),
         web.put("/api/scenes/{scene_id}", hub.api_scene_put),
@@ -581,6 +674,8 @@ def make_app(hub: Hub) -> web.Application:
     async def lifecycle(app):
         await hub.backend.start()
         refresher = asyncio.create_task(hub.refresh_forever())
+        if hub.firmware and hub.fetch_firmware:
+            asyncio.create_task(fetch_release(hub))
         yield
         refresher.cancel()
         await hub.backend.stop()
@@ -591,6 +686,23 @@ def make_app(hub: Hub) -> web.Application:
             await ws.close()
     app.cleanup_ctx.append(lifecycle)
     return app
+
+
+async def fetch_release(hub: Hub) -> None:
+    """At start: the firmware released with this hub's version, from GitHub."""
+    import aiohttp
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as session:
+            n = await hub.firmware.fetch_release(__version__, session)
+    except Exception as err:            # never let this take the hub down
+        log.warning("firmware download failed: %s", err)
+        return
+    if n:
+        log.info("downloaded %d firmware image(s) for %s", n, __version__)
+        hub._admin_displays()
+        if hub.auto_update:
+            for display_id in list(hub.sessions):
+                hub.start_update(display_id)
 
 
 # ---------------------------------------------------------------- mDNS

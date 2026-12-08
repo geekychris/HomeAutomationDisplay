@@ -190,5 +190,11 @@ display gets instead (a sensor tile), and `Hub.send_extras` sends `hist` and
    `hub/CHANGELOG.md`.
 2. `make test`.
 3. Commit, then tag and push: `git tag v0.4.0 && git push --tags`. The
-   release workflow builds the firmware image and attaches it to a GitHub
-   release.
+   release workflow builds the firmware images and attaches them to a
+   GitHub release. The hub downloads the `-app.bin` images of the release
+   matching its own version and offers them to displays
+   ([ota.md](ota.md)), so the release must exist before the add-on update
+   goes out.
+4. The workflow builds only the PlatformIO boards. Build the 9" yourself
+   (`scripts/build-firmware.sh crowpanel_p4_9`) and add its two images:
+   `gh release upload v0.4.0 dist/*-0.4.0-crowpanel_p4_9*.bin`.

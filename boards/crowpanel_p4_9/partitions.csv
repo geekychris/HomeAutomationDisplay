@@ -1,5 +1,11 @@
-# 16 MB flash: one big app slot (the P4 build is ~3 MB), and NVS.
+# 16 MB flash. Two app slots for over-the-air updates (the P4 build is about
+# 1.7 MB), the slot selector (otadata), NVS (WiFi networks, settings) and a
+# core dump, written when the board panics or its UI stops responding.
+# NVS keeps its old place and size, so an update by USB keeps the settings.
 # Name,     Type, SubType,  Offset,   Size
 nvs,        data, nvs,      0x9000,   0x6000
-phy_init,   data, phy,      0xf000,   0x1000
-factory,    app,  factory,  0x10000,  0x7F0000
+otadata,    data, ota,      0xf000,   0x2000
+phy_init,   data, phy,      0x11000,  0x1000
+ota_0,      app,  ota_0,    0x20000,  0x700000
+ota_1,      app,  ota_1,    0x720000, 0x700000
+coredump,   data, coredump, 0xe20000, 0x40000

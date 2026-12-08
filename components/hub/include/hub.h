@@ -131,6 +131,11 @@ typedef enum {
 
 esp_err_t hub_start(void);
 
+// Over-the-air update in progress (ota.c): -1 none, 0-100 downloading,
+// 101 done and restarting. hub_ota_version() is the version being installed.
+int hub_ota_progress(void);
+const char *hub_ota_version(void);
+
 // This display's id ("cyd-a1b2c3", from the MAC) as the hub knows it.
 const char *hub_device_id(void);
 
