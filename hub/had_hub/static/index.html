@@ -266,6 +266,7 @@ function renderEditor() {
       h("button", { onclick: remove, title: "Forget this display" }, "Forget")),
     h("p", { class: "small muted" },
       `${d.id} · ${d.info?.name || ""} · ${d.info?.ip || "no address yet"} · firmware ${d.info?.fw || "?"} · ${total}/${lim().tiles} tiles`),
+    renderFirmware(d),
     ...draft.pages.map((p, pi) => renderPage(p, pi)),
     renderStrip(),
     h("div", { class: "row", style: "margin-top:12px" },
@@ -358,6 +359,31 @@ async function save() {
     say("Saved — the display has it.");
     $("#save").disabled = true;
   } catch (err) { say(err.message, true); }
+}
+// Firmware: why it last started (a crash or a hang is worth knowing), and an
+// Update button when the hub has a newer image for its board.
+const STARTS = { power: "power on", pin: "reset button", restart: "restart", panic: "crash",
+  task_wdt: "hang (watchdog)", int_wdt: "hang (watchdog)", wdt: "hang (watchdog)", brownout: "power dip" };
+function renderFirmware(d) {
+  const bits = [];
+  const rst = d.info?.rst;
+  if (rst) bits.push(h("span", { class: ["panic", "task_wdt", "int_wdt", "wdt", "brownout"].includes(rst) ? "err" : "" },
+    `Last start: ${STARTS[rst] || rst}`));
+  if (d.info?.rb) bits.push(h("span", { class: "err" }, ` · firmware ${d.info.rb} failed here and was undone`));
+  const o = d.ota;
+  if (o && (o.st === "start" || o.st === "dl")) bits.push(h("span", {}, ` · updating… ${o.pct || 0}%`));
+  else if (o && o.st === "ok") bits.push(h("span", {}, " · update written, restarting"));
+  else if (o && o.st === "fail") bits.push(h("span", { class: "err" }, ` · update failed: ${o.msg || "?"}`));
+  if (d.update) bits.push(" ", h("button", { onclick: () => update(d), disabled: !d.online || (o && o.st === "dl"),
+    title: "Install it over WiFi. The display restarts when it is done, and goes back to the old firmware by itself if the new one does not work." },
+    `Update to ${d.update}`));
+  else if (d.info?.fw && !d.info?.ota) bits.push(h("span", { class: "muted" }, " · flash 0.7.0 or later by USB once for over-the-air updates"));
+  return bits.length ? h("p", { class: "small" }, ...bits) : null;
+}
+async function update(d) {
+  if (!confirm(`Update ${d.name || d.id} to firmware ${d.update}? It takes a minute or two, then the display restarts.`)) return;
+  try { await api("POST", `/api/displays/${d.id}/update`); say(`Updating ${d.name || d.id}…`); }
+  catch (err) { say(err.message, true); }
 }
 async function identify() {
   try { await api("POST", `/api/displays/${selected}/identify`); say("Look for the display showing its id."); }

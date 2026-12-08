@@ -43,6 +43,32 @@ later; older displays show a plain value.
 - **advertise_ip**: the address displays should connect to, if this host
   has several.
 - **log_level**: how much the add-on logs.
+- **auto_update**: install newer firmware on a display as soon as it
+  connects. Off by default: the admin page shows an **Update to …** button
+  on each display that has newer firmware available.
+- **firmware_download**: at start, download the display firmware released
+  with this version of the add-on from GitHub. Turn it off to offer only
+  the images you upload.
+
+## Firmware updates
+
+Displays on firmware 0.7.0 or later update over WiFi from the hub; earlier
+firmware needs one last flash by USB. The hub keeps the newest image for
+each board in `/data/firmware`. An image comes from the GitHub release that
+matches this add-on's version, or you can upload one of your own on the
+admin page (the `…-app.bin` file the build makes). Each image records which
+board it is for, so it is only offered to displays of that board running an
+older version.
+
+The display downloads the image from the hub, checks it, and restarts into
+it. If the new firmware crashes, hangs, or cannot reach the network within
+5 minutes, the display goes back to its old firmware by itself, and the hub
+does not offer that version to it again.
+
+The admin page also shows why each display last started. "Hang
+(watchdog)" or "crash" means the firmware stopped and restarted itself;
+it saved a crash report, which can be read over USB
+(`idf.py coredump-info`, see docs/ota.md).
 
 ## Network
 
@@ -53,8 +79,9 @@ the scenes on its strip.
 
 ## Data
 
-Layouts and scenes are kept in the add-on's `/data/displays.json` and
-included in Home Assistant backups.
+Layouts and scenes are kept in the add-on's `/data/displays.json`, and
+firmware images in `/data/firmware`. Both are included in Home Assistant
+backups.
 
 ## Supported entities
 

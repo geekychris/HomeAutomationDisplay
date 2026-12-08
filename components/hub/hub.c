@@ -12,12 +12,14 @@
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_mac.h"
 #include "esp_websocket_client.h"
 #include "cJSON.h"
 #include "mdns.h"
 #include "nvs.h"
 #include "netcfg.h"
+#include "ota_priv.h"
 
 static const char *TAG = "hub";
 
@@ -220,6 +222,7 @@ static void on_layout(const cJSON *m)
     s_has_layout = true;
     if (s_status == HUB_CONNECTING) s_status = HUB_ONLINE;
     ESP_LOGI(TAG, "layout \"%s\": %d pages, %d tiles", L->title, L->npages, L->ntiles);
+    ota_mark_good();                    // a new image that got this far works
 }
 
 static void on_state(const cJSON *m)
@@ -302,6 +305,26 @@ static void on_extra(const cJSON *m, bool hist)
     hub_unlock();
 }
 
+// The hub offers firmware: fetch it from the hub we are connected to.
+static void on_ota(const cJSON *m)
+{
+    char base[96];
+    const char *u = s_url, *scheme = "http://";
+    if (!strncmp(u, "ws://", 5)) u += 5;
+    else if (!strncmp(u, "wss://", 6)) { u += 6; scheme = "https://"; }
+    const char *slash = strchr(u, '/');
+    const int hostlen = slash ? (int)(slash - u) : (int)strlen(u);
+    snprintf(base, sizeof(base), "%s%.*s", scheme, hostlen, u);
+    const char *path = cJSON_GetStringValue(cJSON_GetObjectItem(m, "path"));
+    const char *sha = cJSON_GetStringValue(cJSON_GetObjectItem(m, "sha"));
+    const char *ver = cJSON_GetStringValue(cJSON_GetObjectItem(m, "ver"));
+    const int size = (int)num_or(cJSON_GetObjectItem(m, "size"), 0);
+    if (!ota_start(base, path, sha, size, ver)) {
+        const char *busy = "{\"t\":\"ota\",\"st\":\"fail\",\"pct\":0,\"msg\":\"busy or bad request\"}";
+        hub_send_raw(busy, strlen(busy));
+    }
+}
+
 static void on_message(const char *text)
 {
     cJSON *m = cJSON_Parse(text);
@@ -328,6 +351,8 @@ static void on_message(const char *text)
         hub_lock();
         copy_str(s_note, sizeof(s_note), cJSON_GetObjectItem(m, "msg"));
         hub_unlock();
+    } else if (!strcmp(t, "ota")) {
+        on_ota(m);
     } else if (!strcmp(t, "identify")) {
         s_identify = (int)num_or(cJSON_GetObjectItem(m, "s"), 10);
     } else if (!strcmp(t, "error")) {
@@ -341,13 +366,33 @@ static void on_message(const char *text)
 
 static void send_hello(void)
 {
-    char buf[240];
+    char buf[360];
     const board_info_t *bd = board();
+    // rst: why the board last started, so the hub can tell crashes and hangs
+    // (panic, task_wdt) from power cuts. rb: a version that was installed but
+    // did not work and was undone. ota: this firmware takes {"t":"ota"}.
+    const char *rb = ota_rolled_back_from();
+    char rbj[48] = "";
+    if (rb) snprintf(rbj, sizeof(rbj), ",\"rb\":\"%.32s\"", rb);
     const int n = snprintf(buf, sizeof(buf),
         "{\"t\":\"hello\",\"id\":\"%s\",\"name\":\"%s\",\"fw\":\"%s\",\"proto\":%d,"
-        "\"w\":%d,\"h\":%d,\"board\":\"%s\"}",
-        s_id, netcfg_hostname(), esp_app_get_description()->version, PROTO, bd->w, bd->h, bd->id);
-    esp_websocket_client_send_text(s_ws, buf, n, pdMS_TO_TICKS(1000));
+        "\"w\":%d,\"h\":%d,\"board\":\"%s\",\"ota\":1,\"rst\":\"%s\",\"up\":%lld%s}",
+        s_id, netcfg_hostname(), esp_app_get_description()->version, PROTO, bd->w, bd->h, bd->id,
+        ota_reset_reason(), (long long)(esp_timer_get_time() / 1000000), rbj);
+    if (n < (int)sizeof(buf)) esp_websocket_client_send_text(s_ws, buf, n, pdMS_TO_TICKS(1000));
+}
+
+bool hub_send_raw(const char *json, int len)
+{
+    if (!s_ws || !esp_websocket_client_is_connected(s_ws)) return false;
+    return esp_websocket_client_send_text(s_ws, json, len, pdMS_TO_TICKS(1000)) >= 0;
+}
+
+void hub_post_error(const char *msg)
+{
+    hub_lock();
+    snprintf(s_error, sizeof(s_error), "%s", msg);
+    hub_unlock();
 }
 
 // Text messages can arrive in pieces (payload_offset > 0); put them back
@@ -625,7 +670,8 @@ esp_err_t hub_start(void)
     if (!s_layout_p) return ESP_ERR_NO_MEM;
 #endif
     lock_handle();
-    ESP_LOGI(TAG, "display id %s", s_id);
+    ESP_LOGI(TAG, "display id %s (last start: %s)", s_id, ota_reset_reason());
+    ota_boot_check();
     hub_web_start();
     return xTaskCreate(hub_task, "hub", 4096, NULL, 3, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }

@@ -988,6 +988,7 @@ static void on_overlay(lv_event_t *e) { overlay_hide(s_overlay_timer); }
 
 static void identify(int seconds)
 {
+    lv_label_set_text(lv_obj_get_child(s_overlay, 0), "This is");
     lv_label_set_text_fmt(lv_obj_get_child(s_overlay, 1), "%s", hub_device_id());
     lv_label_set_text_fmt(lv_obj_get_child(s_overlay, 2), "%s\n%s.local", s_title_txt, netcfg_hostname());
     lv_obj_remove_flag(s_overlay, LV_OBJ_FLAG_HIDDEN);
@@ -1029,6 +1030,24 @@ static void watch(lv_timer_t *timer)
         set_text(s_msg, b);
     }
     hub_unlock();
+
+    // A firmware update: the overlay card shows its progress until the board
+    // restarts, or goes away if it fails (the error comes as a toast).
+    static int ota_shown = -1;
+    const int op = hub_ota_progress();
+    if (op != ota_shown) {
+        if (op >= 0) {
+            lv_label_set_text(lv_obj_get_child(s_overlay, 0), op > 100 ? "Firmware updated" : "Updating firmware");
+            if (op > 100) lv_label_set_text(lv_obj_get_child(s_overlay, 1), "Restarting");
+            else lv_label_set_text_fmt(lv_obj_get_child(s_overlay, 1), "%d%%", op);
+            lv_label_set_text_fmt(lv_obj_get_child(s_overlay, 2), "to %s\nKeep it plugged in", hub_ota_version());
+            lv_obj_remove_flag(s_overlay, LV_OBJ_FLAG_HIDDEN);
+            lv_timer_pause(s_overlay_timer);
+        } else {
+            lv_obj_add_flag(s_overlay, LV_OBJ_FLAG_HIDDEN);
+        }
+        ota_shown = op;
+    }
 
     const int id_s = hub_take_identify();
     if (id_s) identify(id_s);

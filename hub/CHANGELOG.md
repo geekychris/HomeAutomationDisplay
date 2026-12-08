@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.7.0
+
+- **Firmware updates over WiFi.** The admin page shows an **Update to …**
+  button on each display the hub has newer firmware for, with progress
+  while it installs (or set `auto_update` to do it as displays connect).
+  The hub fetches the firmware released with its own version from GitHub
+  (`firmware_download`), and you can upload builds of your own. Images
+  carry their board, so one is never offered to another board.
+- **Rollback.** New firmware is on trial until it reaches the hub. If it
+  crashes, hangs or loses the network first, the display goes back to the
+  old one, and the hub does not offer that version to it again.
+- **Hangs restart the display.** A UI that stops for 10 s, or a starved
+  CPU, now panics and restarts rather than leaving a frozen screen, and
+  saves a crash report to flash (docs/ota.md says how to read it).
+  Displays tell the hub why they last started; the hub logs crashes and
+  hangs, and the admin page shows them.
+- Firmware 0.7.0 has a new flash layout (two app slots and a crash report
+  area), so it must be flashed by USB once. Settings are kept.
+- `scripts/build-firmware.sh` also writes `…-app.bin` images (for updates),
+  and builds the 9"'s merged image again (PlatformIO's esptool does not
+  know the ESP32-P4).
+
 ## 0.6.1
 
 - **Whole entity names.** Names can be up to 47 bytes (was 23). On light,

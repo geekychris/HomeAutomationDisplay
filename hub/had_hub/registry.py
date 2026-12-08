@@ -165,7 +165,10 @@ class Registry:
             raise ConfigError(f"bad display id {display_id!r}")
         d = self._displays.setdefault(display_id, {"name": "", "pages": [], "scenes": []})
         d["last_seen"] = time.time()
-        d["info"] = {k: hello[k] for k in ("name", "fw", "ip", "w", "h") if k in hello}
+        # board/ota: what firmware it can take; rst: why it last started;
+        # rb: a version that failed there and was rolled back.
+        d["info"] = {k: hello[k] for k in ("name", "fw", "ip", "w", "h", "board", "ota", "rst", "rb")
+                     if k in hello}
         self.save()
         return d
 

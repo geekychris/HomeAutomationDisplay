@@ -21,8 +21,17 @@ Keys are short because the display parses them on a chip with ~50 KB free.
 **hello**: the first message, always.
 
 ```json
-{"t":"hello","id":"cyd-a1b2c3","name":"home-display-a1b2c3","fw":"0.6.0","proto":2,"w":320,"h":240,"board":"cyd28"}
+{"t":"hello","id":"cyd-a1b2c3","name":"home-display-a1b2c3","fw":"0.7.0","proto":2,"w":320,"h":240,"board":"cyd28",
+ "ota":1,"rst":"power","up":9}
 ```
+
+Since firmware 0.7.0: `ota` says the display takes over-the-air updates
+(the `ota` message below). `rst` is why it last started: `power`, `pin` (the
+reset button), `restart`, `panic` (a crash), `task_wdt` / `int_wdt` / `wdt`
+(a hang, caught by the watchdog), `brownout` (a power dip), `deepsleep` or
+`other`. `up` is seconds since it started. `rb`, when present, is a firmware
+version that was installed but did not work and was rolled back; the hub
+does not offer that version to it again.
 
 `proto` is the protocol version the firmware speaks. Version 2 (firmware
 0.6.0) adds graph, gauge, weather and media tiles, wide tiles, and the
@@ -35,6 +44,15 @@ hub sends wider screens (800 pixels and up) more points per graph.
 layout it gets. A display the hub has not seen before is added with no
 pages. If a display with the same id is already connected, the older
 connection is closed.
+
+**ota**: progress of a firmware update. `st` is `dl` (downloading, `pct`
+done, about every 5 %), `ok` (written and checked; restarting into it) or
+`fail` (with `msg`; the display keeps running the firmware it has).
+
+```json
+{"t":"ota","st":"dl","pct":40}
+{"t":"ota","st":"fail","pct":12,"msg":"checksum mismatch"}
+```
 
 **act**: someone tapped something.
 
@@ -197,6 +215,19 @@ error. `{"t":"note","msg":"Saved Evening"}`
 
 **identify**: show your id on screen for `s` seconds, so you can tell which
 physical display is which. `{"t":"identify","s":10}`
+
+**ota**: install this firmware. The display downloads `path` with HTTP GET
+from the hub it is connected to (`http://<hub>:8390/fw/...`), writes it to
+its spare app slot while hashing it, and checks the size, the SHA-256
+(`sha`), that the image is for its chip, and that it carries its board's tag
+(`HADBOARD:<board>`, from boards.c). Then it restarts into it. The new
+firmware is on trial: it keeps itself once it gets a layout from the hub
+(or after 5 minutes with the network up), and the bootloader goes back to
+the old one after any reset before that.
+
+```json
+{"t":"ota","path":"/fw/crowpanel_p4_9-0.7.1.bin","ver":"0.7.1","size":1782512,"sha":"9f2c…"}
+```
 
 **error**: something went wrong, for a short message on screen.
 `{"t":"error","msg":"climate.house_heater has no mode 'cool'"}`

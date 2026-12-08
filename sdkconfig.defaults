@@ -49,3 +49,18 @@ CONFIG_ESP_WIFI_AMPDU_TX_ENABLED=n
 CONFIG_ESP_WIFI_AMPDU_RX_ENABLED=n
 CONFIG_ESP_WIFI_MGMT_SBUF_NUM=16
 CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
+
+# Over-the-air updates from the hub (components/hub/ota.c). The bootloader
+# boots a new image once; the image keeps itself only after it has reached
+# the hub (or been up 5 minutes with the network), and a reset before that
+# goes back to the old one.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# A hang restarts the board instead of leaving a frozen screen. The UI task
+# feeds the task watchdog too (display.c), so a UI that stops for 10 s panics
+# like a starved CPU does. The panic writes a core dump (every task's stack)
+# to the coredump partition, read with: idf.py coredump-info.
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
