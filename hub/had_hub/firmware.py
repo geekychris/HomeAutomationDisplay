@@ -32,7 +32,6 @@ APP_DESC_MAGIC = 0xABCD5432
 APP_DESC_AT = 32                # after the image header (24) and the first segment's header (8)
 BOARD_TAG = re.compile(rb"HADBOARD:([a-z0-9_]{1,32})\x00")
 MAX_IMAGE = 8 * 1024 * 1024     # the P4's slot is 7 MB, the small boards' 1.875 MB
-FILE_NAME = re.compile(r"^[a-z0-9_]{1,32}-[0-9A-Za-z.+_-]{1,32}\.bin$")
 RELEASE_URL = ("https://github.com/geekychris/HomeAutomationDisplay/releases/download/"
                "v{version}/home-automation-display-{version}-{env}-app.bin")
 # The build names (PlatformIO environments, as in the release file names).
@@ -132,9 +131,8 @@ class Firmware:
         return self.images[board]
 
     def path(self, name: str) -> Path | None:
-        """The file to serve for GET /fw/<name>, if it is one of ours."""
-        if not FILE_NAME.match(name):
-            return None
+        """The file to serve for GET /fw/<name>: only an image we hold, by
+        its exact name (whatever it is called in the folder)."""
         for img in self.images.values():
             if img.path.name == name:
                 return img.path

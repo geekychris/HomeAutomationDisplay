@@ -90,6 +90,8 @@ def main(argv: list[str] | None = None) -> None:
                    help="ticker symbols to make stock.* entities for, e.g. INTU,NVDA")
     p.add_argument("--currencies", default=os.environ.get("HUB_CURRENCIES"),
                    help="currency pairs to make fx.* entities for, e.g. USD/MXN,EUR/USD")
+    p.add_argument("--radio", default=os.environ.get("HUB_RADIO"),
+                   help="radio stations for displays with a speaker: 'Name=URL,Name=URL'")
     p.add_argument("-v", "--verbose", action="store_true")
     p.add_argument("--version", action="version", version=f"had_hub {__version__}")
     args = p.parse_args(argv)
@@ -131,8 +133,9 @@ def main(argv: list[str] | None = None) -> None:
     # Stock prices and exchange rates as entities of the hub's own (feeds.py).
     symbols = parse_symbols(args.stocks if args.stocks is not None else opts.get("stocks"),
                             args.currencies if args.currencies is not None else opts.get("currencies"))
+    # Always wrapped: the calculator tile is one of the hub's own entities too.
+    backend = WithFeeds(backend, Feeds(symbols))
     if symbols:
-        backend = WithFeeds(backend, Feeds(symbols))
         logging.getLogger(__name__).info("quotes for %s", ", ".join(symbols))
 
     # Firmware for over-the-air updates, beside the layouts (/data/firmware
@@ -140,8 +143,13 @@ def main(argv: list[str] | None = None) -> None:
     firmware = Firmware(Path(args.firmware_dir) if args.firmware_dir else Path(config).parent / "firmware")
     auto_update = bool(opts.get("auto_update", False)) if args.auto_update is None else True
     fetch = bool(opts.get("firmware_download", True)) and not args.no_firmware_download
+    if args.radio:
+        radio = [{"name": n.strip(), "url": u.strip()} for n, _, u in
+                 (x.partition("=") for x in args.radio.split(",") if "=" in x)]
+    else:
+        radio = [r for r in opts.get("radio", []) if isinstance(r, dict)]
     hub = Hub(backend, Registry(config), admin_allowed=admin_allowed,
-              firmware=firmware, auto_update=auto_update, fetch_firmware=fetch)
+              firmware=firmware, auto_update=auto_update, fetch_firmware=fetch, radio=radio)
     app = make_app(hub)
 
     async def run() -> None:

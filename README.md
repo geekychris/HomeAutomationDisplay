@@ -35,6 +35,11 @@ flowchart LR
   and give each display a strip of them along the bottom of the screen: tap
   to apply, hold to save the room into one. The scene that is on lights up.
   [Scenes](docs/scenes.md).
+- **Sound, speech and radio** on the 9": alerts with a chime or doorbell
+  and spoken messages from Home Assistant, internet radio, a volume control.
+  **Timers, alarms and a stopwatch** on every display, and a **calculator**.
+  The screen dims when idle and can follow a light sensor or the sun.
+  [Sound, speech, radio, timers and the screen](docs/alerts.md).
 - **Updates over WiFi.** The hub installs new firmware on displays from
   its admin page, and a display goes back to its old firmware by itself if
   the new one does not work. A crash or a hang restarts the display and
@@ -82,6 +87,7 @@ make hub        # mock house: http://localhost:8390/, virtual display: http://lo
 | [docs/widgets.md](docs/widgets.md) | Graphs, gauges, weather and media tiles, and wide tiles |
 | [docs/architecture.md](docs/architecture.md) | How the pieces fit, with diagrams: startup, taps, layouts, reconnects, firmware internals, security |
 | [docs/extending.md](docs/extending.md) | Adding entity types, tile kinds and backends; porting to other boards; releasing |
+| [docs/alerts.md](docs/alerts.md) | Alerts and speech, the radio, timers and alarms, screen brightness, and the events automations use |
 | [docs/ota.md](docs/ota.md) | Firmware updates over WiFi, rollback, the watchdog and reading crash reports |
 | [docs/protocol.md](docs/protocol.md) | The display ↔ hub messages |
 | [docs/enclosure.md](docs/enclosure.md) | A 3D-printed wall case for the 9" CrowPanel: parts, screws, printing, assembly and mounting |

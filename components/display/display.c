@@ -16,6 +16,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_task_wdt.h"
+#include "esp_timer.h"
 #include "esp_lvgl_port.h"
 #include "lvgl.h"
 
@@ -51,9 +52,38 @@ static void on_calibrate(lv_event_t *e) { calibrate_begin(); }
 // restart, rather than a frozen screen.
 static esp_task_wdt_user_handle_t s_wdt;
 
+// ---------------------------------------------------------------- brightness
+//
+// The hub says how bright (it may follow a light sensor or the sun), how dim
+// when idle, and after how long. A touch, motion the hub reports, or an
+// alarm brings it back. The touch that wakes a dimmed screen only wakes it:
+// it does not also press whatever is under the finger.
+
+static int64_t s_last_touch_us;
+static bool s_dimmed, s_swallow;
+static int s_applied = -1;
+
+void display_wake(void) { s_last_touch_us = esp_timer_get_time(); }
+
+static void brightness(void)
+{
+    int bright, dim, idle_s;
+    hub_screen(&bright, &dim, &idle_s);
+    if (hub_take_wake() || !s_last_touch_us) display_wake();    // and awake at start
+    if (bright < 0) return;                         // nothing from the hub yet: the board's default
+    const bool idle = idle_s > 0 && esp_timer_get_time() - s_last_touch_us > (int64_t)idle_s * 1000000;
+    const int level = idle && dim < bright ? dim : bright;
+    s_dimmed = idle && dim < bright;
+    if (level != s_applied) {
+        board_backlight_level(level);
+        s_applied = level;
+    }
+}
+
 static void tick(lv_timer_t *t)
 {
     if (s_wdt) esp_task_wdt_reset_user(s_wdt);
+    brightness();
     if (lv_screen_active() != s_setup) return;      // only Setup shows these
     char line[96];
     netcfg_summary(line, sizeof(line));
@@ -228,7 +258,19 @@ static void boot_button(lv_timer_t *t)
 static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
     int x, y;
-    if (s_calibrating || !board_touch_read(&x, &y)) { data->state = LV_INDEV_STATE_RELEASED; return; }
+    if (s_calibrating || !board_touch_read(&x, &y)) {
+        s_swallow = false;
+        data->state = LV_INDEV_STATE_RELEASED;
+        return;
+    }
+    if (s_dimmed) {                                 // this touch only wakes the screen
+        s_dimmed = false;
+        s_swallow = true;
+        display_wake();
+        brightness();
+    }
+    display_wake();
+    if (s_swallow) { data->state = LV_INDEV_STATE_RELEASED; return; }
     data->point.x = x < 0 ? 0 : x >= UI.w ? UI.w - 1 : x;
     data->point.y = y < 0 ? 0 : y >= UI.h ? UI.h - 1 : y;
     data->state = LV_INDEV_STATE_PRESSED;

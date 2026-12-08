@@ -37,3 +37,9 @@ configuration:
     description: >-
       Currency pairs such as USD/MXN, each an entity like fx.usd_mxn: how
       much of the second currency one of the first buys.
+  radio:
+    name: Radio stations
+    description: >-
+      Stations for displays with a speaker (the 9"), each a name and a
+      stream URL (MP3, AAC, ...). They appear on the display's Speaker tile,
+      and automations can start one with the had_play event.

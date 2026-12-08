@@ -4,3 +4,5 @@
 #pragma once
 #include "esp_err.h"
 esp_err_t display_start(void);
+// Full brightness now, as if touched (an alarm ringing, motion in the room).
+void display_wake(void);

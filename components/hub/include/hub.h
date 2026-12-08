@@ -68,7 +68,11 @@ typedef union {
 } hub_extra_t;
 
 // The tile's corner symbol, from the layout's "ic".
-typedef enum { HUB_IC_POWER, HUB_IC_FAN, HUB_IC_COVER, HUB_IC_BELL, HUB_IC_LOCK, HUB_IC_PLAY } hub_icon_t;
+typedef enum { HUB_IC_POWER, HUB_IC_FAN, HUB_IC_COVER, HUB_IC_BELL, HUB_IC_LOCK, HUB_IC_PLAY, HUB_IC_CALC, HUB_IC_SPEAKER, HUB_IC_CLOCK } hub_icon_t;
+
+// Tiles that open something on the display itself rather than act on an
+// entity: drawn as a button.
+typedef enum { HUB_TOOL_NONE, HUB_TOOL_CALC, HUB_TOOL_SPEAKER, HUB_TOOL_CLOCK } hub_tool_t;
 
 typedef struct {
     char       entity[HUB_ENTITY_LEN];
@@ -79,6 +83,7 @@ typedef struct {
     bool       dimmable;            // light: has a level slider
     uint8_t    span;                // columns: 1, or 2 for a wide tile
     int8_t     extra;               // index into hub_layout_t.extra, or -1
+    uint8_t    tool;                // hub_tool_t: a button that opens a tool
     // Live state. seq goes up with every change.
     uint32_t   seq;
     bool       ok;                  // available
@@ -130,6 +135,37 @@ typedef enum {
 } hub_status_t;
 
 esp_err_t hub_start(void);
+
+// An alert from the hub: a banner for `seconds`. Its sound and speech play by
+// themselves (alert.c) on boards with a speaker.
+typedef struct {
+    char title[32];
+    char msg[128];
+    int  seconds;
+} hub_alert_t;
+bool hub_take_alert(hub_alert_t *a);
+
+// The speaker, on boards with one (board_has_audio()).
+#define HUB_MAX_RADIO 8
+int  hub_speaker_volume(void);                      // 0-100, the display's own (NVS)
+void hub_speaker_set_volume(int v, bool save);
+void hub_speaker_test(const char *snd);             // "chime", "doorbell", "alarm", "timer"
+void hub_speaker_sound(const char *snd, int vol);   // the same at vol % of the display's volume
+bool hub_speaker_say(const char *text);             // the hub speaks it here (HA text-to-speech)
+int  hub_radio_count(void);                         // stations from the hub's options
+const char *hub_radio_name(int i);
+bool hub_radio_play(int i);
+void hub_radio_stop(void);
+const char *hub_radio_playing(void);                // the station playing, or ""
+
+// The screen's brightness, from the hub: `bright` while in use (the hub may
+// follow a light sensor or the sun), `dim` after `idle_s` seconds untouched
+// (0: never dims). hub_take_wake(): motion in the room, or the like.
+void hub_screen(int *bright, int *dim, int *idle_s);
+bool hub_take_wake(void);
+
+// A timer the hub asks for (an automation's had_timer): seconds and a name.
+bool hub_take_timer(int *secs, char *name, size_t n);
 
 // Over-the-air update in progress (ota.c): -1 none, 0-100 downloading,
 // 101 done and restarting. hub_ota_version() is the version being installed.

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -20,12 +21,13 @@
 #include "nvs.h"
 #include "netcfg.h"
 #include "ota_priv.h"
+#include "alert_priv.h"
 
 static const char *TAG = "hub";
 
 void hub_web_start(void);         // hub_web.c
 
-#define PROTO        2           // 2: graph, gauge, weather and media tiles, wide tiles
+#define PROTO        3           // 2: graph, gauge, weather and media tiles, wide tiles; 3: calc tiles, alerts
 #define MAX_MSG      8192           // a full layout is ~3 KB
 #define REDISCOVER_S 30             // offline this long: ask mDNS again (the hub may have moved)
 
@@ -56,6 +58,15 @@ static volatile bool s_has_layout;
 static volatile int s_identify;
 static char s_error[96];
 static char s_note[96];
+static hub_alert_t s_alert;
+static volatile int s_bright = -1, s_dim = 10, s_idle_s = 0;   // -1: the board's default
+static volatile bool s_wake;
+static int  s_timer_secs;               // a timer asked for by the hub, not yet taken
+static char s_timer_name[24];
+// The radio stations the hub offers (its options), from the layout.
+static struct { char n[24]; char p[48]; } s_radio[HUB_MAX_RADIO];
+static int s_nradio;
+static volatile bool s_has_alert;
 static esp_websocket_client_handle_t s_ws;
 
 void hub_lock(void)   { xSemaphoreTake(lock_handle(), portMAX_DELAY); }
@@ -143,6 +154,8 @@ static float num_or(const cJSON *j, float dflt)
     return cJSON_IsNumber(j) ? (float)j->valuedouble : dflt;
 }
 
+static void on_screen(const cJSON *j);
+
 static void on_layout(const cJSON *m)
 {
     hub_lock();
@@ -171,9 +184,14 @@ static void on_layout(const cJSON *m)
             else if (!strcmp(k, "gauge"))   T->kind = HUB_GAUGE;
             else if (!strcmp(k, "weather")) T->kind = HUB_WEATHER;
             else if (!strcmp(k, "media"))   T->kind = HUB_MEDIA;
+            else if (!strcmp(k, "calc"))    T->kind = HUB_BUTTON;
+            else if (!strcmp(k, "speaker")) T->kind = HUB_BUTTON;
+            else if (!strcmp(k, "clock"))   T->kind = HUB_BUTTON;
             else continue;              // a kind this firmware does not know: skip it
+            T->tool = !strcmp(k, "calc") ? HUB_TOOL_CALC : !strcmp(k, "speaker") ? HUB_TOOL_SPEAKER
+                    : !strcmp(k, "clock") ? HUB_TOOL_CLOCK : HUB_TOOL_NONE;
             T->extra = -1;
-            if (T->kind >= HUB_GRAPH) {
+            if (T->kind >= HUB_GRAPH && T->kind <= HUB_MEDIA) {
                 // The newer tiles keep more than the state: give them a slot,
                 // or draw them as a plain sensor if there are none left.
                 if (L->nextra < HUB_MAX_EXTRA) {
@@ -197,7 +215,10 @@ static void on_layout(const cJSON *m)
             const char *ic = cJSON_GetStringValue(cJSON_GetObjectItem(t, "ic"));
             T->icon = !ic ? HUB_IC_POWER : !strcmp(ic, "fan") ? HUB_IC_FAN : !strcmp(ic, "cover") ? HUB_IC_COVER
                     : !strcmp(ic, "bell") ? HUB_IC_BELL : !strcmp(ic, "lock") ? HUB_IC_LOCK
-                    : !strcmp(ic, "play") ? HUB_IC_PLAY : HUB_IC_POWER;
+                    : !strcmp(ic, "play") ? HUB_IC_PLAY : !strcmp(ic, "calc") ? HUB_IC_CALC : HUB_IC_POWER;
+            if (T->tool == HUB_TOOL_CALC) T->icon = HUB_IC_CALC;
+            if (T->tool == HUB_TOOL_SPEAKER) T->icon = HUB_IC_SPEAKER;
+            if (T->tool == HUB_TOOL_CLOCK) T->icon = HUB_IC_CLOCK;
             copy_str(T->entity, sizeof(T->entity), cJSON_GetObjectItem(t, "e"));
             copy_str(T->name, sizeof(T->name), cJSON_GetObjectItem(t, "n"));
             T->dimmable = cJSON_IsTrue(cJSON_GetObjectItem(t, "dim"));
@@ -210,6 +231,21 @@ static void on_layout(const cJSON *m)
     }
     L->active = -1;                     // an "active" message follows
     const cJSON *sc;
+    // The house's time zone (POSIX form), so clocks and alarms are local.
+    const char *tz = cJSON_GetStringValue(cJSON_GetObjectItem(m, "tz"));
+    if (tz && tz[0] && strlen(tz) < 64) {
+        const char *cur = getenv("TZ");
+        if (!cur || strcmp(cur, tz)) { setenv("TZ", tz, 1); tzset(); ESP_LOGI(TAG, "time zone %s", tz); }
+    }
+    on_screen(cJSON_GetObjectItem(m, "scr"));
+    s_nradio = 0;
+    const cJSON *st;
+    cJSON_ArrayForEach(st, cJSON_GetObjectItem(m, "radio")) {
+        if (s_nradio >= HUB_MAX_RADIO) break;
+        copy_str(s_radio[s_nradio].n, sizeof(s_radio[0].n), cJSON_GetObjectItem(st, "n"));
+        copy_str(s_radio[s_nradio].p, sizeof(s_radio[0].p), cJSON_GetObjectItem(st, "p"));
+        if (s_radio[s_nradio].p[0] == '/') s_nradio++;
+    }
     cJSON_ArrayForEach(sc, cJSON_GetObjectItem(m, "scenes")) {
         if (L->nscenes >= HUB_MAX_SCENES) break;
         hub_scene_t *S = &L->scenes[L->nscenes];
@@ -305,16 +341,118 @@ static void on_extra(const cJSON *m, bool hist)
     hub_unlock();
 }
 
-// The hub offers firmware: fetch it from the hub we are connected to.
-static void on_ota(const cJSON *m)
+// http://host:port of the hub we are connected to, for files it serves.
+static void hub_base(char *base, size_t n)
 {
-    char base[96];
     const char *u = s_url, *scheme = "http://";
     if (!strncmp(u, "ws://", 5)) u += 5;
     else if (!strncmp(u, "wss://", 6)) { u += 6; scheme = "https://"; }
     const char *slash = strchr(u, '/');
     const int hostlen = slash ? (int)(slash - u) : (int)strlen(u);
-    snprintf(base, sizeof(base), "%s%.*s", scheme, hostlen, u);
+    snprintf(base, n, "%s%.*s", scheme, hostlen, u);
+}
+
+// Screen settings, in the layout's "scr" or a "scr" message of their own.
+static void on_screen(const cJSON *j)
+{
+    if (!cJSON_IsObject(j)) return;
+    if (cJSON_GetObjectItem(j, "b")) s_bright = (int)num_or(cJSON_GetObjectItem(j, "b"), 80);
+    if (cJSON_GetObjectItem(j, "dim")) s_dim = (int)num_or(cJSON_GetObjectItem(j, "dim"), 10);
+    if (cJSON_GetObjectItem(j, "idle")) s_idle_s = (int)num_or(cJSON_GetObjectItem(j, "idle"), 0);
+}
+
+void hub_screen(int *bright, int *dim, int *idle_s) { *bright = s_bright; *dim = s_dim; *idle_s = s_idle_s; }
+bool hub_take_wake(void) { const bool w = s_wake; s_wake = false; return w; }
+
+// An alert: the banner for the dashboard, the sound and speech for alert.c.
+static void on_alert(const cJSON *m)
+{
+    hub_lock();
+    copy_str(s_alert.title, sizeof(s_alert.title), cJSON_GetObjectItem(m, "ttl"));
+    copy_str(s_alert.msg, sizeof(s_alert.msg), cJSON_GetObjectItem(m, "msg"));
+    s_alert.seconds = (int)num_or(cJSON_GetObjectItem(m, "s"), 15);
+    s_has_alert = s_alert.title[0] || s_alert.msg[0];
+    hub_unlock();
+    const char *snd = cJSON_GetStringValue(cJSON_GetObjectItem(m, "snd"));
+    const char *path = cJSON_GetStringValue(cJSON_GetObjectItem(m, "path"));
+    char url[160] = "";
+    if (path && path[0] == '/') {
+        char base[96];
+        hub_base(base, sizeof(base));
+        snprintf(url, sizeof(url), "%s%s", base, path);
+    }
+    if ((snd && snd[0]) || url[0])
+        alert_play(snd, url, (int)num_or(cJSON_GetObjectItem(m, "vol"), 70));
+}
+
+// The hub starts or stops the radio here (an automation, or another display).
+static void on_play(const cJSON *m)
+{
+    const char *path = cJSON_GetStringValue(cJSON_GetObjectItem(m, "p"));
+    const char *name = cJSON_GetStringValue(cJSON_GetObjectItem(m, "n"));
+    if (cJSON_GetObjectItem(m, "vol")) alert_set_volume((int)num_or(cJSON_GetObjectItem(m, "vol"), 70), false);
+    if (!path || path[0] != '/') return;
+    char base[96], url[160];
+    hub_base(base, sizeof(base));
+    snprintf(url, sizeof(url), "%s%s", base, path);
+    alert_stream(url, name ? name : "Radio");
+}
+
+int  hub_speaker_volume(void) { return alert_volume(); }
+void hub_speaker_set_volume(int v, bool save) { alert_set_volume(v, save); }
+void hub_speaker_test(const char *snd) { alert_play(snd, "", 100); }
+void hub_speaker_sound(const char *snd, int vol) { alert_play(snd, "", vol); }
+
+bool hub_take_timer(int *secs, char *name, size_t n)
+{
+    if (!s_timer_secs) return false;
+    hub_lock();
+    *secs = s_timer_secs;
+    snprintf(name, n, "%s", s_timer_name);
+    s_timer_secs = 0;
+    hub_unlock();
+    return true;
+}
+int  hub_radio_count(void) { return s_nradio; }
+const char *hub_radio_name(int i) { return i >= 0 && i < s_nradio ? s_radio[i].n : ""; }
+void hub_radio_stop(void) { alert_stream_stop(); }
+const char *hub_radio_playing(void) { return alert_streaming(); }
+
+bool hub_radio_play(int i)
+{
+    if (i < 0 || i >= s_nradio) return false;
+    char base[96], url[160];
+    hub_base(base, sizeof(base));
+    snprintf(url, sizeof(url), "%s%s", base, s_radio[i].p);
+    return alert_stream(url, s_radio[i].n);
+}
+
+bool hub_speaker_say(const char *text)
+{
+    char buf[200];
+    cJSON *j = cJSON_CreateObject();
+    cJSON_AddStringToObject(j, "t", "say");
+    cJSON_AddStringToObject(j, "msg", text);
+    const bool ok = cJSON_PrintPreallocated(j, buf, sizeof(buf), false) && hub_send_raw(buf, strlen(buf));
+    cJSON_Delete(j);
+    return ok;
+}
+
+bool hub_take_alert(hub_alert_t *a)
+{
+    if (!s_has_alert) return false;
+    hub_lock();
+    *a = s_alert;
+    s_has_alert = false;
+    hub_unlock();
+    return true;
+}
+
+// The hub offers firmware: fetch it from the hub we are connected to.
+static void on_ota(const cJSON *m)
+{
+    char base[96];
+    hub_base(base, sizeof(base));
     const char *path = cJSON_GetStringValue(cJSON_GetObjectItem(m, "path"));
     const char *sha = cJSON_GetStringValue(cJSON_GetObjectItem(m, "sha"));
     const char *ver = cJSON_GetStringValue(cJSON_GetObjectItem(m, "ver"));
@@ -353,6 +491,21 @@ static void on_message(const char *text)
         hub_unlock();
     } else if (!strcmp(t, "ota")) {
         on_ota(m);
+    } else if (!strcmp(t, "alert")) {
+        on_alert(m);
+    } else if (!strcmp(t, "scr")) {
+        on_screen(m);
+    } else if (!strcmp(t, "wake")) {
+        s_wake = true;
+    } else if (!strcmp(t, "timer")) {
+        hub_lock();
+        copy_str(s_timer_name, sizeof(s_timer_name), cJSON_GetObjectItem(m, "n"));
+        s_timer_secs = (int)num_or(cJSON_GetObjectItem(m, "s"), 0);
+        hub_unlock();
+    } else if (!strcmp(t, "play")) {
+        on_play(m);
+    } else if (!strcmp(t, "stop")) {
+        alert_stream_stop();
     } else if (!strcmp(t, "identify")) {
         s_identify = (int)num_or(cJSON_GetObjectItem(m, "s"), 10);
     } else if (!strcmp(t, "error")) {
@@ -376,9 +529,9 @@ static void send_hello(void)
     if (rb) snprintf(rbj, sizeof(rbj), ",\"rb\":\"%.32s\"", rb);
     const int n = snprintf(buf, sizeof(buf),
         "{\"t\":\"hello\",\"id\":\"%s\",\"name\":\"%s\",\"fw\":\"%s\",\"proto\":%d,"
-        "\"w\":%d,\"h\":%d,\"board\":\"%s\",\"ota\":1,\"rst\":\"%s\",\"up\":%lld%s}",
+        "\"w\":%d,\"h\":%d,\"board\":\"%s\",\"ota\":1,\"aud\":%d,\"rst\":\"%s\",\"up\":%lld%s}",
         s_id, netcfg_hostname(), esp_app_get_description()->version, PROTO, bd->w, bd->h, bd->id,
-        ota_reset_reason(), (long long)(esp_timer_get_time() / 1000000), rbj);
+        board_has_audio() ? 1 : 0, ota_reset_reason(), (long long)(esp_timer_get_time() / 1000000), rbj);
     if (n < (int)sizeof(buf)) esp_websocket_client_send_text(s_ws, buf, n, pdMS_TO_TICKS(1000));
 }
 

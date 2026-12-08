@@ -18,9 +18,12 @@ def call(entity_id, state, action, value=None, **attrs):
 class KindTests(unittest.TestCase):
     def test_every_domain_has_a_kind_the_firmware_knows(self):
         self.assertEqual(set(E.KIND_BY_DOMAIN.values()),
-                         {"light", "switch", "sensor", "climate", "button", "weather", "media"})
-        self.assertEqual({E.OLD_KIND.get(k, k) for k in E.KIND_BY_DOMAIN.values()},
+                         {"light", "switch", "sensor", "climate", "button", "weather", "media", "calc"})
+        # Protocol 1 firmware gets only the first kinds; calc needs protocol 3.
+        self.assertEqual({E.OLD_KIND.get(k, k) for k in E.KIND_BY_DOMAIN.values() if k not in E.MIN_PROTO},
                          {"light", "switch", "sensor", "climate", "button"})
+        self.assertIsNone(E.tile_def("tool.calculator", None, {}, proto=2))
+        self.assertEqual(E.tile_def("tool.calculator", None, {}, proto=3)["k"], "calc")
 
     def test_fan(self):
         t = E.tile_def("fan.f", S("fan.f", "on", {"supported_features": 1}), {})

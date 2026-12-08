@@ -51,9 +51,20 @@ later; older displays show a plain value.
 - **currencies**: exchange rates to show (`USD/MXN`), each an entity like
   `fx.usd_mxn`. Both are about 15 minutes delayed, from Yahoo Finance; see
   docs/widgets.md.
+- **radio**: radio stations for displays with a speaker (a name and a
+  stream URL each). Once you edit the list on the admin page, the hub keeps
+  that one instead.
 - **firmware_download**: at start, download the display firmware released
   with this version of the add-on from GitHub. Turn it off to offer only
   the images you upload.
+
+## Sound, timers and the screen
+
+Alerts with speech (the `had_alert` event), the radio (`had_play`,
+`had_stop`), timers (`had_timer`) and each display's brightness and quiet
+hours: see docs/alerts.md in the repository. The admin page has an
+**Audio** section (an Announce box and the radio stations) and **Screen &
+sound** settings per display.
 
 ## Firmware updates
 

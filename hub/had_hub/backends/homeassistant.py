@@ -34,6 +34,12 @@ from .base import Backend
 log = logging.getLogger(__name__)
 
 SUPERVISOR_WS = "ws://supervisor/core/websocket"
+# Fire this event (from an automation, a script or Developer tools) to alert
+# displays: see docs/alerts.md.
+ALERT_EVENT = "had_alert"
+HOUSE_EVENTS = (ALERT_EVENT, "had_play", "had_stop", "had_timer")   # alert; the radio; a timer
+TTS_OPTIONS = {"preferred_format": "wav", "preferred_sample_rate": 16000,
+               "preferred_sample_channels": 1, "preferred_sample_bytes": 2}
 REGISTRY_REFRESH = 15 * 60      # seconds: areas and precision change rarely
 CALL_TIMEOUT = 15
 
@@ -74,6 +80,9 @@ class HomeAssistantBackend(Backend):
         # "device_id": .., "entity_category": .., "suggested_display_precision": ..}
         self._extra: dict[str, dict] = {}
         self._raw: dict[str, tuple[str, dict]] = {}     # last (state, trimmed attrs) from HA
+        self._alert_listeners: list = []
+        self._tts_engine: str | None = None
+        self._time_zone: str | None = None
 
     @classmethod
     def from_supervisor(cls, token: str) -> "HomeAssistantBackend":
@@ -145,8 +154,14 @@ class HomeAssistantBackend(Backend):
             reader = asyncio.create_task(self._read(ws))
             try:
                 await self._command({"type": "subscribe_events", "event_type": "state_changed"})
+                for event in HOUSE_EVENTS:
+                    await self._command({"type": "subscribe_events", "event_type": event})
                 await self._load_registries()
                 await self._load_states()
+                try:                    # for clocks on the displays; not worth failing over
+                    self._time_zone = ((await self._command({"type": "get_config"}, timeout=5)) or {}).get("time_zone")
+                except Exception as err:
+                    log.info("no time zone from Home Assistant: %s", err)
                 self._connected = True
                 self._detail = ""
                 log.info("connected to Home Assistant %s: %d entities a display can show",
@@ -191,6 +206,12 @@ class HomeAssistantBackend(Backend):
             if ev.get("event_type") == "state_changed":
                 d = ev.get("data", {})
                 self._apply(d.get("entity_id"), d.get("new_state"))
+            elif ev.get("event_type") in HOUSE_EVENTS:
+                for listener in self._alert_listeners:
+                    try:
+                        listener({**(ev.get("data") or {}), "_event": ev["event_type"]})
+                    except Exception:
+                        log.exception("alert listener failed")
             return
         fut = self._pending.get(msg.get("id"))
         if not fut or fut.done():
@@ -308,6 +329,59 @@ class HomeAssistantBackend(Backend):
             except (TypeError, ValueError):
                 pass                    # unavailable, unknown: a gap
         return out
+
+    # ------------------------------------------------------------ alerts
+
+    def subscribe_alerts(self, listener) -> None:
+        self._alert_listeners.append(listener)
+
+    def time_zone(self) -> str | None:
+        return self._time_zone
+
+    def _rest_base(self) -> str:
+        """ws://host:8123/api/websocket -> http://host:8123;
+        ws://supervisor/core/websocket -> http://supervisor/core."""
+        url = self.url.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
+        for tail in ("/api/websocket", "/websocket"):
+            if url.endswith(tail):
+                return url[: -len(tail)]
+        return url
+
+    async def tts_wav(self, message: str, engine: str | None = None) -> bytes | None:
+        """Speech from HA's text-to-speech, converted by HA to a 16 kHz mono
+        WAV (the preferred_* options), so a display can play it as it comes."""
+        if not self._connected or not message:
+            return None
+        if not engine:
+            if self._tts_engine is None:
+                try:
+                    result = await self._command({"type": "tts/engine/list"}) or {}
+                    engines = [p.get("engine_id") for p in result.get("providers", []) if p.get("engine_id")]
+                    self._tts_engine = engines[0] if engines else ""
+                except Exception as err:
+                    log.warning("no text-to-speech engines: %s", err)
+                    self._tts_engine = ""
+            engine = self._tts_engine
+        if not engine:
+            return None
+        base, auth = self._rest_base(), {"Authorization": f"Bearer {self._token}"}
+        ssl = True if self._verify_ssl else False
+        try:
+            async with self._session.post(f"{base}/api/tts_get_url", headers=auth, ssl=ssl, json={
+                    "engine_id": engine, "message": message, "options": TTS_OPTIONS}) as r:
+                if r.status != 200:
+                    log.warning("speech: %s said HTTP %s: %s", engine, r.status, (await r.text())[:120])
+                    return None
+                path = (await r.json()).get("path")
+            async with self._session.get(f"{base}{path}", headers=auth, ssl=ssl) as r:
+                data = await r.read() if r.status == 200 else b""
+        except Exception as err:
+            log.warning("speech failed: %s", err)
+            return None
+        if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+            log.warning("speech: %s did not give a WAV", engine)
+            return None
+        return data
 
     async def forecast(self, entity_id: str) -> list[dict]:
         if not self._connected:

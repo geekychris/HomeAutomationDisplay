@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.8.0
+
+- **Sound on the 9".** Alerts with a built-in sound (chime, doorbell,
+  alarm, timer) and spoken messages from Home Assistant's text-to-speech,
+  from the `had_alert` event or the admin page's Announce box. Each display
+  has its own volume; quiet hours cap alerts at night.
+- **Radio.** Internet radio and any audio stream: the hub converts it with
+  ffmpeg (now in the add-on image) and the display buffers ~8 s, so WiFi
+  hiccups are not heard. Stations are edited on the admin page (the `radio`
+  option seeds them); `had_play` / `had_stop` from automations. Alerts pause
+  the radio.
+- **Tools**: a calculator, a speaker tile (volume, test sounds, radio) and a
+  clock tile (timers with Sleep and Focus modes, alarms with radio and
+  gentle wake, a stopwatch), all on the display. `had_timer` starts a timer.
+- **The screen dims**: brightness, idle dimming (a touch wakes it without
+  pressing anything), a night level by the sun, and optionally following a
+  light sensor or waking on a motion sensor, per display. The 2.8"/3.5"
+  backlights are now PWM too.
+- Displays take the house's time zone from Home Assistant.
+- Touch recovery also resets the I2C bus and finds the GT911 again if it
+  comes back at its other address (seen during flash writes).
+- Fixed: firmware images kept under their release names were offered but
+  not served. The admin page now shows the hub's error messages.
+
 ## 0.7.1
 
 - **Stock prices and exchange rates.** List symbols in the new `stocks`

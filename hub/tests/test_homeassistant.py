@@ -51,7 +51,9 @@ class FakeHA:
                 continue
             m = json.loads(raw.data)
             t, i = m["type"], m["id"]
-            if t == "get_states":
+            if t == "get_config":
+                await ws.send_json({"id": i, "type": "result", "success": True, "result": {"time_zone": "Europe/London"}})
+            elif t == "get_states":
                 await ws.send_json({"id": i, "type": "result", "success": True, "result": list(self.states.values())})
             elif t == "subscribe_events":
                 self.subscribers.append((ws, i))

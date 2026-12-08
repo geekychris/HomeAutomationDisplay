@@ -105,6 +105,7 @@ KIND_BY_DOMAIN = {
     # The hub's own (feeds.py): stock prices and exchange rates.
     "stock": "sensor",
     "fx": "sensor",
+    "tool": "calc",             # tool.calculator, tool.speaker: open on the display itself
 }
 
 # Domains whose state is a number, so a tile can draw them as a graph or gauge.
@@ -113,6 +114,10 @@ NUMERIC_DOMAINS = {"sensor", "input_number", "number", "counter", "stock", "fx"}
 WIDE_BY_DEFAULT = {"climate", "weather", "media", "graph"}
 # What firmware older than protocol 2 gets instead of the newer kinds.
 OLD_KIND = {"weather": "sensor", "media": "sensor", "graph": "sensor", "gauge": "sensor"}
+# Kinds that need a newer protocol: left out of the layout for older firmware.
+MIN_PROTO = {"calc": 3, "speaker": 3, "clock": 3}
+# The hub's tools: entity -> the kind the display draws.
+TOOL_KINDS = {"tool.calculator": "calc", "tool.speaker": "speaker", "tool.clock": "clock"}
 
 # Icon hints for the tile's corner. The display falls back to a power symbol
 # for anything it does not know.
@@ -227,6 +232,8 @@ def clip(text: str, limit: int) -> str:
 
 
 def tile_kind(entity_id: str) -> str | None:
+    if entity_id.startswith("tool."):
+        return TOOL_KINDS.get(entity_id)
     return KIND_BY_DOMAIN.get(entity_id.split(".", 1)[0])
 
 
@@ -270,6 +277,8 @@ def tile_def(entity_id: str, e: EntityState | None, cfg: dict, proto: int = 2) -
     kind = drawn_kind(entity_id, cfg)
     if not kind:
         return None
+    if proto < MIN_PROTO.get(kind, 0):
+        return None
     if proto < 2:
         kind = OLD_KIND.get(kind, kind)
     name = cfg.get("name") or (e.name if e else entity_id)
@@ -289,6 +298,8 @@ def tile_def(entity_id: str, e: EntityState | None, cfg: dict, proto: int = 2) -
             t["wn"] = warn
         if bad is not None:
             t["bd"] = bad
+    if kind in ("calc", "speaker", "clock"):
+        t["ic"] = kind
     icon = ICON_BY_DOMAIN.get(entity_id.split(".", 1)[0])
     if icon:
         t["ic"] = icon

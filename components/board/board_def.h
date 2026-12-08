@@ -33,6 +33,12 @@ typedef struct {
     int t_sda, t_scl, t_int, t_rst;     // I2C touch (-1: not connected)
     int t_x_max, t_y_max;               // I2C touch: its own coordinate range
     bool t_swap_xy, t_mirror_x, t_mirror_y;   // I2C touch -> landscape screen
+
+    // Audio out: an I2S amplifier (audio.c). Only boards with a speaker.
+    bool audio;
+    int a_bclk, a_ws, a_dout;           // I2S
+    int a_en;                           // the amplifier's enable, or -1
+    bool a_en_low;                      // ... on when the pin is low
 } board_def_t;
 
 extern const board_def_t BOARD;

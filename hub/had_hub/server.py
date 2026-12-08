@@ -12,6 +12,7 @@ needs: /ws, and the virtual display page.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import socket
@@ -31,17 +32,45 @@ from .registry import ConfigError, Registry
 
 log = logging.getLogger(__name__)
 
-PROTO = 2
+PROTO = 3
+# Alerts (docs/alerts.md): the display's built-in sounds, and limits.
+SOUNDS = ("chime", "doorbell", "alarm", "timer", "none")
+MAX_ALERT_TITLE = 31
+MAX_ALERT_TEXT = 127
+AUDIO_KEEP_S = 15 * 60          # how long the hub keeps speech for displays to fetch
+AUDIO_KEEP_N = 20
 FORECAST_EVERY = 30 * 60        # seconds between forecast refreshes
 REFRESH_TICK = 30               # how often the refresher looks for graphs that are due
 STATIC = Path(__file__).parent / "static"
 # Open to everyone even when the admin side is restricted: displays need
 # these (/fw/ is where they download firmware).
 PUBLIC_PATHS = {"/ws", "/virtual"}
-PUBLIC_PREFIXES = ("/static/", "/fw/")
+PUBLIC_PREFIXES = ("/static/", "/fw/", "/audio/", "/stream/")
+# The radio: streams converted for displays (ffmpeg), mono 32 kHz.
+STREAM_RATE = 32000
+MAX_RADIO = 8
 # Reasons a display gives for its last start that mean it crashed or hung.
 CRASHES = {"panic": "a crash", "task_wdt": "a hang (watchdog)", "int_wdt": "a hang (watchdog)",
            "wdt": "a hang (watchdog)", "brownout": "a power dip (brownout)"}
+
+
+def posix_tz(name: str | None) -> str | None:
+    """Europe/London -> GMT0BST,M3.5.0/1,M10.5.0: the rule at the end of the
+    zone's compiled file, which is the form the displays understand."""
+    if not name or ".." in name:
+        return None
+    try:
+        import importlib.resources
+        data = importlib.resources.files("tzdata.zoneinfo").joinpath(*name.split("/")).read_bytes()
+    except Exception:
+        try:
+            data = Path("/usr/share/zoneinfo", name).read_bytes()
+        except OSError:
+            return None
+    if not data.startswith(b"TZif"):
+        return None
+    tail = data.rstrip(b"\n").rsplit(b"\n", 1)[-1].decode("ascii", "replace")
+    return tail or None
 
 
 class DisplaySession:
@@ -86,7 +115,7 @@ class Hub:
     def __init__(self, backend: Backend, registry: Registry,
                  admin_allowed: Callable[[str | None], bool] | None = None,
                  firmware: F.Firmware | None = None, auto_update: bool = False,
-                 fetch_firmware: bool = False) -> None:
+                 fetch_firmware: bool = False, radio: list[dict] | None = None) -> None:
         self.backend = backend
         self.registry = registry
         self.firmware = firmware
@@ -100,23 +129,110 @@ class Hub:
         self._rev = 0
         self._scenes_on: set[str] = set()   # which scenes are on, as the admin page last heard
         self._cache: dict[tuple, tuple[float, dict]] = {}   # hist / fc messages -> (until, msg)
+        self._audio: dict[str, tuple[float, bytes]] = {}    # speech id -> (made, WAV)
+        # Radio stations ({"name", "url"}), and URLs played by request: id -> url.
+        # Radio stations: the admin page's list once edited, else the options.
+        self._radio_options = [r for r in (radio or []) if r.get("url")][:MAX_RADIO]
+        self._streams: dict[str, str] = {}      # URLs played by request: id -> url
+        self._sent_b: dict[str, int] = {}       # the brightness last sent to each display
         backend.subscribe(self._on_state)
+        backend.subscribe_alerts(lambda data: asyncio.ensure_future(self._house_event(data)))
 
     # ------------------------------------------------------------ messages to displays
 
+    @property
+    def radio(self) -> list[dict]:
+        stations = self.registry.radio()
+        return stations if stations is not None else self._radio_options
+
+    # ------------------------------------------------------------ the screen
+
+    def brightness(self, display_id: str) -> int:
+        """How bright a display should be while in use: following its light
+        sensor if it has one (dark room: the night level or dim, bright room:
+        its brightness, on a log scale like the eye), else its night level
+        after sunset, else its brightness."""
+        scr = self.registry.settings(display_id)["screen"]
+        bright = scr["bright"]
+        low = scr["night"] if scr["night"] is not None else max(scr["dim"], 10)
+        if scr["lux"]:
+            e = self.backend.get(scr["lux"])
+            try:
+                lux = max(0.0, float(e.state)) if e else None
+            except ValueError:
+                lux = None
+            if lux is not None:
+                import math
+                frac = min(1.0, math.log10(lux + 1) / math.log10(301))
+                return round(low + (bright - low) * frac)
+        if scr["night"] is not None:
+            sun = self.backend.get("sun.sun")
+            if sun and sun.state == "below_horizon":
+                return scr["night"]
+        return bright
+
+    def screen_msg(self, display_id: str) -> dict:
+        scr = self.registry.settings(display_id)["screen"]
+        b = self.brightness(display_id)
+        self._sent_b[display_id] = b
+        return {"b": b, "dim": scr["dim"], "idle": scr["idle_min"] * 60}
+
+    def _screen_follow(self, e: E.EntityState) -> None:
+        """A light sensor, the sun or a motion sensor changed: brighten,
+        dim or wake the displays that follow it."""
+        for s in list(self.sessions.values()):
+            if s.proto < 3:
+                continue
+            scr = self.registry.settings(s.id)["screen"]
+            if e.entity_id == scr["motion"] and e.state == "on":
+                s.send({"t": "wake"})
+            if e.entity_id in (scr["lux"], "sun.sun"):
+                b = self.brightness(s.id)
+                if abs(b - self._sent_b.get(s.id, -100)) >= 3:
+                    self._sent_b[s.id] = b
+                    s.send({"t": "scr", "b": b})
+
+    def quiet_volume(self, display_id: str) -> int | None:
+        """The most an alert may use on this display now, in its quiet hours."""
+        q = self.registry.settings(display_id)["quiet"]
+        if not q:
+            return None
+        from datetime import datetime
+        try:
+            from zoneinfo import ZoneInfo
+            now = datetime.now(ZoneInfo(self.backend.time_zone())) if self.backend.time_zone() else datetime.now()
+        except Exception:
+            now = datetime.now()
+        t = now.hour * 60 + now.minute
+        a = int(q["from"][:-3]) * 60 + int(q["from"][-2:])
+        b = int(q["to"][:-3]) * 60 + int(q["to"][-2:])
+        inside = a <= t < b if a <= b else (t >= a or t < b)     # across midnight
+        return q["volume"] if inside else None
+
     def layout_msg(self, display_id: str, proto: int = PROTO) -> dict:
         d = self.registry.get(display_id) or {}
+        s = self.sessions.get(display_id)
+        speaker = bool(s and s.hello.get("aud"))
         self._rev += 1
         pages = []
         for p in d.get("pages", []):
+            # A speaker tile only where there is a speaker.
             tiles = [t for t in (E.tile_def(c["entity"], self.backend.get(c["entity"]), c, proto)
-                                 for c in p["tiles"]) if t]
+                                 for c in p["tiles"]) if t and (t["k"] != "speaker" or speaker)]
             pages.append({"n": E.clip(p["name"], E.MAX_PAGE_NAME), "tiles": tiles})
         title = d.get("name") or d.get("info", {}).get("name") or display_id
         msg = {"t": "layout", "rev": self._rev, "title": E.clip(title, E.MAX_NAME), "pages": pages}
         if not any(p["tiles"] for p in pages):
             msg["pages"] = []
             msg["msg"] = f"Not set up yet.\nOpen the hub and add tiles to\n{display_id}"
+        if proto >= 3:
+            msg["scr"] = self.screen_msg(display_id)
+        tz = posix_tz(self.backend.time_zone())
+        if tz:
+            msg["tz"] = tz
+        if speaker and self.radio:
+            msg["radio"] = [{"n": E.clip(r.get("name") or f"Station {i + 1}", 23), "p": f"/stream/{i}.wav"}
+                            for i, r in enumerate(self.radio)]
         strip = self.registry.display_scenes(display_id)
         if strip:
             msg["scenes"] = [{"id": sid, "n": E.clip(sc["name"], S.MAX_SCENE_NAME), "lk": bool(sc.get("locked"))}
@@ -219,6 +335,7 @@ class Hub:
                     log.exception("refreshing %s failed", s.id)
 
     def _on_state(self, e: E.EntityState) -> None:
+        self._screen_follow(e)
         for s in list(self.sessions.values()):
             for c in self.registry.tiles(s.id):
                 if c["entity"] == e.entity_id:
@@ -378,8 +495,251 @@ class Hub:
             elif st == "ok":
                 log.info("display %s: update written, restarting", s.id)
             self._admin_displays()
+        elif t == "say":
+            # The speaker panel's test: speak it back on that display.
+            text = E.clip(str(m.get("msg") or ""), MAX_ALERT_TEXT)
+            if text:
+                await self.alert({"display": s.id, "message": text, "sound": "none", "seconds": 5})
         elif t == "ping":
             s.send({"t": "pong"})
+
+    # ------------------------------------------------------------ alerts
+
+    def alert_targets(self, which) -> list[DisplaySession]:
+        """Connected displays an alert is for: an id, a display's name (any
+        case), a list of those, or nothing / "all" for every display."""
+        if which in (None, "", "all") or which == ["all"]:
+            return list(self.sessions.values())
+        wanted = {str(w).strip().casefold() for w in (which if isinstance(which, list) else [which])}
+        out = []
+        for display_id, s in self.sessions.items():
+            d = self.registry.get(display_id) or {}
+            names = {display_id.casefold(), (d.get("name") or "").casefold(),
+                     (d.get("info", {}).get("name") or "").casefold()} - {""}
+            if names & wanted:
+                out.append(s)
+        return out
+
+    async def alert(self, data: dict) -> dict:
+        """Alert displays: a banner, a sound, and speech on displays with a
+        speaker. Raises ConfigError for a bad request."""
+        targets = self.alert_targets(data.get("display", data.get("displays")))
+        sound = str(data.get("sound") or ("none" if data.get("message") else "chime")).lower()
+        if sound not in SOUNDS:
+            raise ConfigError(f"no sound {sound!r}: use one of {', '.join(SOUNDS)}")
+        text = str(data.get("message") or "")
+        title = str(data.get("title") or {"doorbell": "Doorbell", "alarm": "Alarm", "timer": "Timer"}.get(sound, ""))
+        try:
+            vol = max(0, min(100, int(data.get("volume", 100))))
+            seconds = max(3, min(600, int(data.get("seconds", 15))))
+        except (TypeError, ValueError):
+            raise ConfigError("volume and seconds must be whole numbers") from None
+        speak = data.get("speak", True) not in (False, "false", "no", 0)
+        path = None
+        if text and speak and any(s.hello.get("aud") for s in targets):
+            path = await self._speech(text, data.get("engine"))
+        msg = {"t": "alert", "snd": "" if sound == "none" else sound, "vol": vol,
+               "ttl": E.clip(title, MAX_ALERT_TITLE), "msg": E.clip(text, MAX_ALERT_TEXT), "s": seconds}
+        for s in targets:
+            m = {**msg, "path": path} if path and s.hello.get("aud") else dict(msg)
+            quiet = self.quiet_volume(s.id)
+            if quiet is not None:
+                m["vol"] = min(m["vol"], quiet)
+            s.send(m)
+        log.info("alert %s%s to %s", sound, f" {text!r}" if text else "",
+                 ", ".join(s.id for s in targets) or "no display")
+        return {"displays": [s.id for s in targets], "speech": bool(path)}
+
+    async def _house_event(self, data: dict) -> None:
+        """An event from the house: had_alert, had_play or had_stop."""
+        kind = data.pop("_event", "had_alert")
+        try:
+            if kind == "had_timer":
+                self.timer(data)
+            elif kind == "had_play":
+                self.play(data)
+            elif kind == "had_stop":
+                self.stop(data)
+            else:
+                await self.alert(data)
+        except ConfigError as err:
+            log.warning("%s event: %s", kind, err)
+
+    # ------------------------------------------------------------ the radio
+
+    def play(self, data: dict) -> list[str]:
+        """Play a station (its name or number) or any audio URL on displays
+        with a speaker. Raises ConfigError."""
+        targets = [s for s in self.alert_targets(data.get("display", data.get("displays"))) if s.hello.get("aud")]
+        station, url = data.get("station"), data.get("url")
+        if url:
+            if not str(url).startswith(("http://", "https://")):
+                raise ConfigError("url must be http:// or https://")
+            sid = "u" + hashlib.sha1(str(url).encode()).hexdigest()[:12]
+            self._streams[sid] = str(url)
+            name = str(data.get("name") or "Stream")
+        else:
+            i = None
+            if isinstance(station, int) or (isinstance(station, str) and station.isdigit()):
+                i = int(station) - 1 if int(station) >= 1 else int(station)
+            else:
+                names = [(r.get("name") or "").casefold() for r in self.radio]
+                key = str(station or "").casefold()
+                i = names.index(key) if key in names else (0 if not station and self.radio else None)
+            if i is None or not 0 <= i < len(self.radio):
+                raise ConfigError(f"no station {station!r}")
+            sid, name = str(i), self.radio[i].get("name") or f"Station {i + 1}"
+        msg = {"t": "play", "p": f"/stream/{sid}.wav", "n": E.clip(name, 31)}
+        if data.get("volume") is not None:
+            msg["vol"] = max(0, min(100, int(data["volume"])))
+        for s in targets:
+            s.send(msg)
+        log.info("play %s on %s", name, ", ".join(s.id for s in targets) or "no display")
+        return [s.id for s in targets]
+
+    def timer(self, data: dict) -> list[str]:
+        """Start a timer on displays: minutes and/or seconds, and a name."""
+        try:
+            secs = int(float(data.get("minutes") or 0) * 60 + float(data.get("seconds") or 0))
+        except (TypeError, ValueError):
+            raise ConfigError("minutes and seconds must be numbers") from None
+        if not 0 < secs <= 24 * 3600:
+            raise ConfigError("a timer runs from a second to 24 hours")
+        targets = [s for s in self.alert_targets(data.get("display", data.get("displays"))) if s.proto >= 3]
+        msg = {"t": "timer", "s": secs, "n": E.clip(str(data.get("name") or "Timer"), 23)}
+        for s in targets:
+            s.send(msg)
+        log.info("timer %ss %r on %s", secs, msg["n"], ", ".join(s.id for s in targets) or "no display")
+        return [s.id for s in targets]
+
+    async def api_radio(self, request: web.Request) -> web.Response:
+        return web.json_response({"stations": self.radio, "from_options": self.registry.radio() is None})
+
+    async def api_radio_put(self, request: web.Request) -> web.Response:
+        try:
+            data = await request.json()
+            stations = self.registry.set_radio((data or {}).get("stations") if isinstance(data, dict) else data)
+        except ValueError:
+            return web.json_response({"error": "send JSON"}, status=400)
+        except ConfigError as err:
+            return web.json_response({"error": str(err)}, status=400)
+        for display_id, s in self.sessions.items():     # their station lists changed
+            if s.hello.get("aud"):
+                self.push_layout(display_id)
+        return web.json_response({"stations": stations})
+
+    async def api_display_settings(self, request: web.Request) -> web.Response:
+        display_id = request.match_info["display_id"]
+        try:
+            out = self.registry.set_settings(display_id, await request.json())
+        except ValueError as err:
+            return web.json_response({"error": str(err) if isinstance(err, ConfigError) else "send JSON"}, status=400)
+        s = self.sessions.get(display_id)
+        if s and s.proto >= 3:
+            s.send({"t": "scr", **self.screen_msg(display_id)})
+        self._admin_displays()
+        return web.json_response(out)
+
+    async def api_timer(self, request: web.Request) -> web.Response:
+        try:
+            data = await request.json()
+            return web.json_response({"displays": self.timer(data if isinstance(data, dict) else {})})
+        except ValueError:
+            return web.json_response({"error": "send JSON"}, status=400)
+        except ConfigError as err:
+            return web.json_response({"error": str(err)}, status=400)
+
+    def stop(self, data: dict) -> list[str]:
+        targets = [s for s in self.alert_targets(data.get("display", data.get("displays"))) if s.hello.get("aud")]
+        for s in targets:
+            s.send({"t": "stop"})
+        return [s.id for s in targets]
+
+    async def stream_get(self, request: web.Request) -> web.StreamResponse:
+        """A station or URL as a WAV with no end, converted by ffmpeg as it
+        plays, for as long as the display keeps reading."""
+        name = request.match_info["name"]
+        sid = name[:-4] if name.endswith(".wav") else ""
+        url = self._streams.get(sid)
+        if not url and sid.isdigit() and int(sid) < len(self.radio):
+            url = self.radio[int(sid)]["url"]
+        if not url:
+            raise web.HTTPNotFound(text="no such stream")
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "ffmpeg", "-nostdin", "-loglevel", "error", "-reconnect", "1", "-reconnect_streamed", "1",
+                "-reconnect_delay_max", "5", "-i", url, "-vn", "-map_metadata", "-1", "-bitexact",
+                "-f", "wav", "-acodec", "pcm_s16le", "-ar", str(STREAM_RATE), "-ac", "1", "-",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        except FileNotFoundError:
+            raise web.HTTPServiceUnavailable(text="ffmpeg is not installed") from None
+        resp = web.StreamResponse(headers={"Content-Type": "audio/wav", "Cache-Control": "no-cache"})
+        await resp.prepare(request)
+        log.info("streaming %s to %s", url, request.remote)
+        try:
+            while True:
+                chunk = await proc.stdout.read(8192)
+                if not chunk:
+                    err = (await proc.stderr.read()).decode(errors="replace").strip()
+                    if err:
+                        log.warning("stream %s: %s", url, err[-200:])
+                    break
+                await resp.write(chunk)
+        except (ConnectionError, asyncio.CancelledError):
+            pass                        # the display stopped or changed station
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+        return resp
+
+    async def api_play(self, request: web.Request) -> web.Response:
+        try:
+            data = await request.json()
+            return web.json_response({"displays": self.play(data if isinstance(data, dict) else {})})
+        except ValueError:
+            return web.json_response({"error": "send JSON"}, status=400)
+        except ConfigError as err:
+            return web.json_response({"error": str(err)}, status=400)
+
+    async def api_stop(self, request: web.Request) -> web.Response:
+        try:
+            data = await request.json()
+        except ValueError:
+            data = {}
+        return web.json_response({"displays": self.stop(data if isinstance(data, dict) else {})})
+
+    async def _speech(self, text: str, engine: str | None) -> str | None:
+        key = hashlib.sha1(f"{engine}|{text}".encode()).hexdigest()[:16]
+        now = time.time()
+        for k, (made, _) in list(self._audio.items()):
+            if now - made > AUDIO_KEEP_S:
+                del self._audio[k]
+        if key not in self._audio:
+            wav = await self.backend.tts_wav(text, engine)
+            if not wav:
+                return None
+            while len(self._audio) >= AUDIO_KEEP_N:
+                del self._audio[min(self._audio, key=lambda k: self._audio[k][0])]
+            self._audio[key] = (now, wav)
+        return f"/audio/{key}.wav"
+
+    async def audio_get(self, request: web.Request) -> web.Response:
+        name = request.match_info["name"]
+        item = self._audio.get(name[:-4]) if name.endswith(".wav") else None
+        if not item:
+            raise web.HTTPNotFound(text="no such sound")
+        return web.Response(body=item[1], content_type="audio/wav")
+
+    async def api_alert(self, request: web.Request) -> web.Response:
+        try:
+            data = await request.json()
+        except ValueError:
+            return web.json_response({"error": "send JSON"}, status=400)
+        try:
+            return web.json_response(await self.alert(data if isinstance(data, dict) else {}))
+        except ConfigError as err:
+            return web.json_response({"error": str(err)}, status=400)
 
     # ------------------------------------------------------------ firmware updates
 
@@ -450,6 +810,7 @@ class Hub:
                         "info": d.get("info", {}), "last_seen": d.get("last_seen"),
                         "online": bool(s), "since": s.since if s else None,
                         "update": (img.version if (img := self.update_offer(display_id)) else None),
+                        **self.registry.settings(display_id),
                         "ota": s.ota if s else None})
         return out
 
@@ -662,6 +1023,15 @@ def make_app(hub: Hub) -> web.Application:
         web.get("/api/firmware", hub.api_firmware),
         web.post("/api/firmware", hub.api_firmware_post),
         web.get("/fw/{name}", hub.firmware_get),
+        web.post("/api/alert", hub.api_alert),
+        web.get("/audio/{name}", hub.audio_get),
+        web.get("/stream/{name}", hub.stream_get),
+        web.post("/api/play", hub.api_play),
+        web.post("/api/stop", hub.api_stop),
+        web.post("/api/timer", hub.api_timer),
+        web.get("/api/radio", hub.api_radio),
+        web.put("/api/radio", hub.api_radio_put),
+        web.put("/api/displays/{display_id}/settings", hub.api_display_settings),
         web.get("/api/scenes", hub.api_scenes),
         web.post("/api/scenes", hub.api_scene_post),
         web.put("/api/scenes/{scene_id}", hub.api_scene_put),

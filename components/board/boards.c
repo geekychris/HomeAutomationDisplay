@@ -63,6 +63,10 @@ const board_def_t BOARD = {
     .lcd = LCD_EK79007, .rst = 41, .bl = 31,
     .touch = TOUCH_GT911, .t_sda = 45, .t_scl = 46, .t_int = 42, .t_rst = 40,
     .t_x_max = 1024, .t_y_max = 600,
+    // The speaker: an I2S amplifier, as in Elecrow's speaker example for the
+    // 7/9/10.1" boards (example/V1.2/Micropython/speaker.py). Its enable on
+    // GPIO 30 is active low: the example writes `not state`.
+    .audio = true, .a_bclk = 22, .a_ws = 21, .a_dout = 23, .a_en = 30, .a_en_low = true,
 };
 
 #else

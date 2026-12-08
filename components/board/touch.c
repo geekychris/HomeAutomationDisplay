@@ -144,6 +144,8 @@ static bool xpt_read_raw(int *rx, int *ry)
 
 static esp_lcd_touch_handle_t s_tp;
 static esp_lcd_panel_io_handle_t s_io;
+static esp_lcd_panel_io_i2c_config_t s_ioc;
+static i2c_master_bus_handle_t s_bus;
 static esp_lcd_touch_config_t s_tc;
 static int s_fails;                 // reads in a row that the controller did not answer
 static int64_t s_next_reset_us;
@@ -168,6 +170,23 @@ static void cap_recover(void)
     s_next_reset_us = now + RESET_EVERY_US;
     ESP_LOGW(TAG, "touch controller stopped answering; resetting it");
     if (s_tp) { esp_lcd_touch_del(s_tp); s_tp = NULL; }
+    // A read that timed out (flash writes stall everything for a moment, as
+    // during an update) can leave the I2C driver in an error state: reset
+    // the bus. And a GT911 may come back from its reset at its other address.
+    i2c_master_bus_reset(s_bus);
+    if (BOARD.touch == TOUCH_GT911) {
+        const uint16_t was = s_ioc.dev_addr;
+        if (i2c_master_probe(s_bus, was, 50) != ESP_OK) {
+            const uint16_t other = was == ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS
+                ? ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS_BACKUP : ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS;
+            if (i2c_master_probe(s_bus, other, 50) == ESP_OK) {
+                esp_lcd_panel_io_del(s_io);
+                s_ioc.dev_addr = other;
+                if (esp_lcd_new_panel_io_i2c(s_bus, &s_ioc, &s_io) != ESP_OK) { s_io = NULL; return; }
+                ESP_LOGI(TAG, "touch controller now at 0x%02x", (unsigned)other);
+            }
+        }
+    }
     const esp_err_t err = cap_new();
     if (err == ESP_OK) { s_fails = 0; ESP_LOGI(TAG, "touch controller back"); }
     else { s_tp = NULL; ESP_LOGW(TAG, "touch reset failed (%s); trying again in 3 s", esp_err_to_name(err)); }
@@ -175,7 +194,6 @@ static void cap_recover(void)
 
 static esp_err_t cap_init(void)
 {
-    i2c_master_bus_handle_t bus;
     const i2c_master_bus_config_t bc = {
         .i2c_port = I2C_NUM_0,
         .sda_io_num = BOARD.t_sda,
@@ -184,8 +202,9 @@ static esp_err_t cap_init(void)
         .glitch_ignore_cnt = 7,
         .flags.enable_internal_pullup = true,
     };
-    esp_err_t err = i2c_new_master_bus(&bc, &bus);
+    esp_err_t err = i2c_new_master_bus(&bc, &s_bus);
     if (err != ESP_OK) return err;
+    i2c_master_bus_handle_t bus = s_bus;
 
     esp_lcd_panel_io_i2c_config_t ioc;
     if (BOARD.touch == TOUCH_GT911) {
@@ -199,6 +218,7 @@ static esp_err_t cap_init(void)
         ioc = (esp_lcd_panel_io_i2c_config_t)ESP_LCD_TOUCH_IO_I2C_FT5x06_CONFIG();
     }
     ioc.scl_speed_hz = 400 * 1000;
+    s_ioc = ioc;
     if ((err = esp_lcd_new_panel_io_i2c(bus, &ioc, &s_io)) != ESP_OK) return err;
     esp_log_level_set("i2c.master", ESP_LOG_NONE);
     esp_log_level_set("lcd_panel.io.i2c", ESP_LOG_NONE);
