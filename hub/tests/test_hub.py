@@ -94,6 +94,22 @@ class RegistryTests(unittest.TestCase):
             with self.assertRaises(ConfigError):
                 validate_layout(bad)
 
+    def test_wide_displays_take_more_tiles(self):
+        page = {"pages": [{"tiles": [f"light.l{i}" for i in range(18)]}]}
+        with self.assertRaises(ConfigError):
+            validate_layout(page)                                  # 8 a page on the small boards
+        self.assertEqual(len(validate_layout(page, {"w": 1024, "h": 600})["pages"][0]["tiles"]), 18)
+        with self.assertRaisesRegex(ConfigError, "the most is 18"):
+            validate_layout({"pages": [{"tiles": [f"light.l{i}" for i in range(19)]}]}, {"w": 1024})
+        with self.assertRaisesRegex(ConfigError, "at most 48"):
+            validate_layout({"pages": [{"tiles": [f"light.p{p}l{i}" for i in range(17)]} for p in range(3)]}, {"w": 1024})
+        r = Registry(None)
+        r.seen("p4-1", {"w": 1024, "h": 600})
+        r.seen("cyd-1", {"w": 320, "h": 240})
+        r.set_layout("p4-1", page)
+        with self.assertRaises(ConfigError):
+            r.set_layout("cyd-1", page)
+
     def test_persists(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "displays.json"

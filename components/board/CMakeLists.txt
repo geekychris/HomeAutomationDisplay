@@ -1,6 +1,6 @@
 # The board layer: panel, touch and backlight for the board chosen in menuconfig.
 set(srcs "boards.c" "touch.c")
-set(reqs esp_lcd esp_driver_gpio esp_driver_i2c esp_driver_spi nvs_flash
+set(reqs esp_lcd esp_driver_gpio esp_driver_i2c esp_driver_spi nvs_flash esp_timer
          espressif__esp_lvgl_port espressif__esp_lcd_touch
          espressif__esp_lcd_touch_gt911 espressif__esp_lcd_touch_ft5x06)
 if(IDF_TARGET STREQUAL "esp32p4")

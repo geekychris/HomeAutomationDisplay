@@ -37,7 +37,13 @@
 #include "netcfg.h"
 #include "ui.h"
 
+#include "sdkconfig.h"
+#if CONFIG_IDF_TARGET_ESP32P4
+#define PER_PAGE 18                 // the hub's MAX_TILES_PER_PAGE_LARGE (screens 800+ wide)
+#else
 #define PER_PAGE 8                  // the hub's MAX_TILES_PER_PAGE
+#endif
+#define DENSE_SCALE 0.65f           // a crowded page on a wide screen: tiles drawn this much smaller
 #define SEND_AFTER_MS 800           // thermostat: send the target once the taps stop
 
 #define C_BG     0x15171a
@@ -85,6 +91,11 @@ static void (*s_on_settings)(void);
 static lv_style_t st_card, st_name, st_small, st_btn;
 static char s_title_txt[HUB_NAME_LEN];
 static int s_bar_h, s_gap, s_tile_w, s_tile_h;     // set in dashboard_build() for this screen
+static int s_grid_h;                // the grid's height, less the scene strip (build_strip)
+// The sizes tiles are drawn at: the screen's, or on a wide screen a smaller
+// set for a page with more than 8 tiles' worth of cells (tile_scale()).
+static ui_t s_norm, s_dense;
+static bool s_dense_on;             // the page showing now is dense
 static int s_strip_h;                               // the scene strip's row, when there is one
 
 // The scene strip. Its chips are rebuilt with each layout; ids are copied so
@@ -117,6 +128,10 @@ static lv_obj_t *label(lv_obj_t *parent, lv_style_t *st, const lv_font_t *font)
 {
     lv_obj_t *l = lv_label_create(parent);
     if (st) lv_obj_add_style(l, st, 0);
+    // The styles carry the screen's fonts; set them from UI so a label made
+    // while a dense page's smaller scale is in force gets the smaller ones.
+    if (!font && st == &st_name) font = UI.body;
+    if (!font && st == &st_small) font = UI.small;
     if (font) lv_obj_set_style_text_font(l, font, 0);
     lv_label_set_text(l, "");
     return l;
@@ -167,6 +182,16 @@ static const char *icon_symbol(hub_icon_t ic)
 
 // A card spanning `span` columns.
 static int tile_width(int span) { return span * s_tile_w + (span - 1) * s_gap; }
+
+// Switch PX() and the UI fonts to the dense page's scale, or back. Only the
+// tile code runs in between (building a page, updating its tiles), so the
+// bar, the strip and the other screens keep the screen's sizes.
+static void tile_scale(bool dense)
+{
+    const ui_t *x = dense ? &s_dense : &s_norm;
+    UI.s = x->s;
+    UI.small = x->small; UI.body = x->body; UI.mid = x->mid; UI.big = x->big;
+}
 
 // ---------------------------------------------------------------- weather icons
 //
@@ -545,13 +570,47 @@ static void build_tile(ui_tile_t *u, const hub_tile_t *t, const hub_extra_t *X)
     const int inner_w = u->w - 2 * PX(8), inner_h = s_tile_h - 2 * PX(8);
     u->card = lv_obj_create(s_grid);
     lv_obj_add_style(u->card, &st_card, 0);
+    lv_obj_set_style_radius(u->card, PX(8), 0);         // the style's, or smaller on a dense page
+    lv_obj_set_style_pad_all(u->card, PX(8), 0);
+    lv_obj_set_style_text_font(u->card, UI.body, 0);    // the icons
     lv_obj_set_size(u->card, u->w, s_tile_h);
     lv_obj_remove_flag(u->card, LV_OBJ_FLAG_SCROLLABLE);
     u->name = label(u->card, t->kind == HUB_LIGHT || t->kind == HUB_SWITCH || t->kind == HUB_BUTTON
                              ? &st_name : &st_small, NULL);
     lv_label_set_text(u->name, t->name);
     lv_label_set_long_mode(u->name, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(u->name, t->kind == HUB_CLIMATE ? u->w / 2 - PX(30) : u->w - PX(40));
+    // Light, switch, button and sensor tiles show their whole name: it takes
+    // the width beside the icon and wraps onto as many lines as the tile has
+    // room for, and what sits under it starts below the lines it takes. Only
+    // a name too long even for that ends in "..." (LONG_DOT needs the fixed
+    // height set here). The other kinds lay out their own one-line name.
+    const bool full_name = t->kind == HUB_LIGHT || t->kind == HUB_SWITCH
+                           || t->kind == HUB_BUTTON || t->kind == HUB_SENSOR;
+    int name_w = t->kind == HUB_CLIMATE ? u->w / 2 - PX(30) : u->w - PX(40);
+    const lv_font_t *nf = lv_obj_get_style_text_font(u->name, LV_PART_MAIN);
+    const int name_lh = lv_font_get_line_height(nf);
+    const int small_lh = lv_font_get_line_height(UI.small);
+    int name_lines = 1;
+    if (full_name) {
+        if (t->kind != HUB_SENSOR)      // sensors have no icon in the corner
+            name_w = inner_w - text_w(icon_symbol(t->icon), lv_obj_get_style_text_font(u->card, LV_PART_MAIN)) - PX(6);
+        else
+            name_w = inner_w;
+        // Height left for the name once what goes under it is placed.
+        int room = inner_h - PX(2) - small_lh;                       // the state line
+        if (t->kind == HUB_LIGHT && t->dimmable) room -= PX(20);     // the slider
+        else if (t->kind == HUB_SWITCH) room -= PX(26);              // the switch
+        else if (t->kind == HUB_SENSOR) room -= lv_font_get_line_height(UI.big);
+        const int max_lines = room / name_lh < 1 ? 1 : room / name_lh;
+        lv_point_t p;
+        lv_text_get_size(&p, t->name, nf, 0, 0, name_w, LV_TEXT_FLAG_NONE);
+        name_lines = (p.y + name_lh - 1) / name_lh;
+        if (name_lines > max_lines) name_lines = max_lines;
+        if (name_lines < 1) name_lines = 1;
+    }
+    lv_obj_set_width(u->name, name_w);
+    lv_obj_set_height(u->name, name_lines * name_lh);
+    const int below_name = name_lines * name_lh + PX(2) > PX(22) ? name_lines * name_lh + PX(2) : PX(22);
 
     switch (t->kind) {
     case HUB_LIGHT:
@@ -560,7 +619,7 @@ static void build_tile(ui_tile_t *u, const hub_tile_t *t, const hub_extra_t *X)
         lv_label_set_text(pwr, icon_symbol(t->icon));
         lv_obj_align(pwr, LV_ALIGN_TOP_RIGHT, 0, 0);
         u->sub = label(u->card, &st_small, NULL);
-        lv_obj_align(u->sub, LV_ALIGN_TOP_LEFT, 0, PX(22));
+        lv_obj_align(u->sub, LV_ALIGN_TOP_LEFT, 0, below_name);
         lv_obj_add_flag(u->card, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(u->card, on_card, LV_EVENT_CLICKED, u);
         if (t->kind == HUB_LIGHT && t->dimmable) {
@@ -594,7 +653,7 @@ static void build_tile(ui_tile_t *u, const hub_tile_t *t, const hub_extra_t *X)
     }
     case HUB_SENSOR:
         u->val = label(u->card, NULL, UI.big);
-        lv_obj_align(u->val, LV_ALIGN_TOP_LEFT, 0, PX(22));
+        lv_obj_align(u->val, LV_ALIGN_TOP_LEFT, 0, below_name);
         u->unit = label(u->card, &st_small, UI.body);
         u->lvl = label(u->card, &st_small, NULL);
         lv_obj_align(u->lvl, LV_ALIGN_BOTTOM_LEFT, 0, 0);
@@ -782,6 +841,7 @@ static void clear_page(void)
     }
     memset(s_ui, 0, sizeof(s_ui));
     s_nui = 0;
+    s_dense_on = false;
     lv_obj_clean(s_grid);
     s_msg = NULL;
 }
@@ -854,6 +914,7 @@ static void build_strip(const hub_layout_t *L)
     else lv_obj_add_flag(s_strip, LV_OBJ_FLAG_HIDDEN);
     const int grid_h = UI.h - s_bar_h - strip;
     lv_obj_set_height(s_grid, grid_h);
+    s_grid_h = grid_h;
     // Two rows that fill the grid, but never taller than the 99 px design.
     const int fit = (grid_h - 3 * s_gap) / 2;
     s_tile_h = UI.cols >= 4 || fit < PX(99) ? fit : PX(99);
@@ -870,11 +931,28 @@ static void build_page(const hub_layout_t *L)
         lv_obj_set_style_text_align(s_msg, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_pad_top(s_msg, PX(60), 0);
     } else {
+        // A wide screen shows a page as 4 x 2. A page with more than 8
+        // columns' worth of tiles goes to 4 x 3, or 6 x 3 past 12, drawn
+        // smaller so it still fits without scrolling. Two across is unchanged.
+        int cells = 0;
+        for (int i = 0, n = 0; i < L->ntiles && n < PER_PAGE; i++)
+            if (L->tiles[i].page == s_page) { cells += L->tiles[i].span; n++; }
+        s_dense_on = s_norm.cols >= 4 && cells > 8;
+        tile_scale(s_dense_on);
+        if (s_norm.cols >= 4) {
+            const int cols = !s_dense_on ? 4 : cells > 12 ? 6 : 4, rows = s_dense_on ? 3 : 2;
+            s_gap = PX(6);
+            s_tile_w = (UI.w - (cols + 1) * s_gap) / cols;
+            s_tile_h = (s_grid_h - (rows + 1) * s_gap) / rows;
+            lv_obj_set_style_pad_all(s_grid, s_gap, 0);
+            lv_obj_set_style_pad_gap(s_grid, s_gap, 0);
+        }
         for (int i = 0; i < L->ntiles && s_nui < PER_PAGE; i++) {
             if (L->tiles[i].page != s_page) continue;
             s_ui[s_nui].idx = i;
             build_tile(&s_ui[s_nui++], &L->tiles[i], L->tiles[i].extra >= 0 ? &L->extra[L->tiles[i].extra] : NULL);
         }
+        tile_scale(false);
         if (!s_nui) {
             s_msg = label(s_grid, &st_small, NULL);
             lv_label_set_text(s_msg, "Nothing on this page.");
@@ -934,6 +1012,7 @@ static void watch(lv_timer_t *timer)
         s_scene_seq = L->scene_seq;
         paint_chips(L->active);
     }
+    if (s_dense_on) tile_scale(true);
     for (int i = 0; i < s_nui; i++) {
         const hub_tile_t *t = &L->tiles[s_ui[i].idx];
         if (t->seq != s_ui[i].seq) {
@@ -941,6 +1020,7 @@ static void watch(lv_timer_t *timer)
             update(&s_ui[i], t, t->extra >= 0 ? &L->extra[t->extra] : NULL);
         }
     }
+    tile_scale(false);
     if (s_msg && L->npages == 0) {
         char b[112];
         if (L->msg[0] && hub_status() == HUB_ONLINE) snprintf(b, sizeof(b), "%s", L->msg);
@@ -1016,6 +1096,11 @@ void dashboard_build(lv_obj_t *scr, void (*on_settings)(void))
     // it again when a layout arrives, shorter if there is a scene strip.
     s_tile_h = UI.cols >= 4 ? (UI.h - s_bar_h - 3 * s_gap) / 2 : PX(99);
     styles();
+    s_norm = UI;
+    s_dense = UI;
+    s_dense.s = UI.s * DENSE_SCALE;
+    ui_fonts(s_dense.s, &s_dense.small, &s_dense.body, &s_dense.mid, &s_dense.big);
+    s_grid_h = UI.h - s_bar_h;
     lv_obj_set_style_bg_color(scr, lv_color_hex(C_BG), 0);
     lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
 

@@ -18,6 +18,8 @@ typedef struct {
 extern ui_t UI;
 
 void ui_init(int w, int h);
+// The fonts for scale s (UI.s is the screen's; a dense page uses a smaller one).
+void ui_fonts(float s, const lv_font_t **small, const lv_font_t **body, const lv_font_t **mid, const lv_font_t **big);
 
 // A length drawn for 320x240, on this screen.
 static inline int PX(int n) { return (int)(n * UI.s + (n >= 0 ? 0.5f : -0.5f)); }

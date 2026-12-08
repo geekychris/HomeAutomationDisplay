@@ -10,6 +10,7 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "esp_app_desc.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_websocket_client.h"
@@ -35,7 +36,16 @@ static SemaphoreHandle_t lock_handle(void)
     if (!s_lock) s_lock = xSemaphoreCreateMutexStatic(&s_lock_buf);   // first use is from app_main
     return s_lock;
 }
+#if CONFIG_IDF_TARGET_ESP32P4
+// On the P4 the model lives in PSRAM, allocated by hub_start(). Kept static,
+// its 10 KB pushes the early allocations ESP-Hosted makes from a constructor
+// out of the first heap region and into the one still holding the startup
+// stack, which corrupts it: a boot loop with a different assert each time.
+static hub_layout_t *s_layout_p;
+#define s_layout (*s_layout_p)
+#else
 static hub_layout_t s_layout;
+#endif
 static char s_id[16];
 static char s_url[96];             // what we are connected (or connecting) to
 static volatile hub_status_t s_status = HUB_NO_WIFI;
@@ -609,6 +619,10 @@ esp_err_t hub_start(void)
     snprintf(s_id, sizeof(s_id), "p4-%02x%02x%02x", mac[3], mac[4], mac[5]);
 #else
     snprintf(s_id, sizeof(s_id), "cyd-%02x%02x%02x", mac[3], mac[4], mac[5]);
+#endif
+#if CONFIG_IDF_TARGET_ESP32P4
+    s_layout_p = heap_caps_calloc(1, sizeof(hub_layout_t), MALLOC_CAP_SPIRAM);
+    if (!s_layout_p) return ESP_ERR_NO_MEM;
 #endif
     lock_handle();
     ESP_LOGI(TAG, "display id %s", s_id);

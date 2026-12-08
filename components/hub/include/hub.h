@@ -12,12 +12,17 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "esp_err.h"
+#include "sdkconfig.h"
 
 // Must match the hub (hub/had_hub/entities.py).
 #define HUB_MAX_PAGES      6
+#if CONFIG_IDF_TARGET_ESP32P4
+#define HUB_MAX_TILES      48       // MAX_TILES_LARGE: the 9" can show 18 a page
+#else
 #define HUB_MAX_TILES      24
+#endif
 #define HUB_ENTITY_LEN     64
-#define HUB_NAME_LEN       24
+#define HUB_NAME_LEN       48
 #define HUB_PAGE_NAME_LEN  16
 #define HUB_MAX_MODES      4
 #define HUB_MAX_SCENES     6        // on the scene strip

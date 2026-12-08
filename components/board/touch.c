@@ -15,6 +15,7 @@
 #include "esp_lcd_touch_gt911.h"
 #include "esp_lcd_touch_ft5x06.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_rom_sys.h"
 #include "nvs.h"
 
@@ -142,6 +143,35 @@ static bool xpt_read_raw(int *rx, int *ry)
 // ---------------------------------------------------------------- capacitive
 
 static esp_lcd_touch_handle_t s_tp;
+static esp_lcd_panel_io_handle_t s_io;
+static esp_lcd_touch_config_t s_tc;
+static int s_fails;                 // reads in a row that the controller did not answer
+static int64_t s_next_reset_us;
+
+// A GT911 can wedge (stop answering on I2C) until it is reset. The driver
+// logs five lines per failed read, which at 115200 baud stalls the UI task
+// that polls it, so those logs are off and touch.c reports instead.
+#define FAILS_BEFORE_RESET 10
+#define RESET_EVERY_US     (3 * 1000 * 1000)
+
+static esp_err_t cap_new(void)
+{
+    return BOARD.touch == TOUCH_GT911 ? esp_lcd_touch_new_i2c_gt911(s_io, &s_tc, &s_tp)
+                                      : esp_lcd_touch_new_i2c_ft5x06(s_io, &s_tc, &s_tp);
+}
+
+// Pulse the controller's reset line and set it up again.
+static void cap_recover(void)
+{
+    const int64_t now = esp_timer_get_time();
+    if (now < s_next_reset_us) return;
+    s_next_reset_us = now + RESET_EVERY_US;
+    ESP_LOGW(TAG, "touch controller stopped answering; resetting it");
+    if (s_tp) { esp_lcd_touch_del(s_tp); s_tp = NULL; }
+    const esp_err_t err = cap_new();
+    if (err == ESP_OK) { s_fails = 0; ESP_LOGI(TAG, "touch controller back"); }
+    else { s_tp = NULL; ESP_LOGW(TAG, "touch reset failed (%s); trying again in 3 s", esp_err_to_name(err)); }
+}
 
 static esp_err_t cap_init(void)
 {
@@ -169,10 +199,13 @@ static esp_err_t cap_init(void)
         ioc = (esp_lcd_panel_io_i2c_config_t)ESP_LCD_TOUCH_IO_I2C_FT5x06_CONFIG();
     }
     ioc.scl_speed_hz = 400 * 1000;
-    esp_lcd_panel_io_handle_t io;
-    if ((err = esp_lcd_new_panel_io_i2c(bus, &ioc, &io)) != ESP_OK) return err;
+    if ((err = esp_lcd_new_panel_io_i2c(bus, &ioc, &s_io)) != ESP_OK) return err;
+    esp_log_level_set("i2c.master", ESP_LOG_NONE);
+    esp_log_level_set("lcd_panel.io.i2c", ESP_LOG_NONE);
+    esp_log_level_set("GT911", ESP_LOG_NONE);
+    esp_log_level_set("FT5x06", ESP_LOG_NONE);
 
-    const esp_lcd_touch_config_t tc = {
+    s_tc = (esp_lcd_touch_config_t){
         .x_max = BOARD.t_x_max,
         .y_max = BOARD.t_y_max,
         .rst_gpio_num = BOARD.t_rst,
@@ -182,9 +215,8 @@ static esp_err_t cap_init(void)
     // The GT911 on the 9" CrowPanel sometimes misses its first read after
     // the reset pulse (a NACK): give it a moment and try again.
     for (int attempt = 0; attempt < 3; attempt++) {
-        err = BOARD.touch == TOUCH_GT911 ? esp_lcd_touch_new_i2c_gt911(io, &tc, &s_tp)
-                                         : esp_lcd_touch_new_i2c_ft5x06(io, &tc, &s_tp);
-        if (err == ESP_OK) break;
+        if ((err = cap_new()) == ESP_OK) break;
+        s_tp = NULL;
         ESP_LOGW(TAG, "touch controller did not answer (%s); trying again", esp_err_to_name(err));
         vTaskDelay(pdMS_TO_TICKS(100));
     }
@@ -195,7 +227,12 @@ static esp_err_t cap_init(void)
 
 static bool cap_read(int *x, int *y)
 {
-    if (!s_tp || esp_lcd_touch_read_data(s_tp) != ESP_OK) return false;
+    if (!s_io) return false;
+    if (!s_tp || esp_lcd_touch_read_data(s_tp) != ESP_OK) {
+        if (++s_fails >= FAILS_BEFORE_RESET) cap_recover();
+        return false;
+    }
+    s_fails = 0;
     esp_lcd_touch_point_data_t pt[1];
     uint8_t n = 0;
     if (esp_lcd_touch_get_data(s_tp, pt, &n, 1) != ESP_OK || !n) return false;

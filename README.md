@@ -113,7 +113,8 @@ family is its own build:
 | `crowpanel_p4_9` | Elecrow CrowPanel Advanced 9" ESP32-P4 HMI (V1.0-V1.2) | EK79007 1024×600, MIPI DSI | GT911 capacitive |
 
 Bigger screens show the same 8 tiles a page, drawn bigger; the 9" puts four
-across, so a page of 8 fits without scrolling. The 9" builds with ESP-IDF
+across, so a page of 8 fits without scrolling. The 9" also takes up to 18 a
+page, drawn smaller (4 x 3, or 6 x 3) so a crowded page still fits. The 9" builds with ESP-IDF
 rather than PlatformIO ([install](docs/install.md#2-the-firmware)). ELEGOO's
 E32N35T and E32N40T are the same boards without touch, which the firmware
 needs. Pins and quirks for each board are in
