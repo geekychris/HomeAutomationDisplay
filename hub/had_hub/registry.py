@@ -35,9 +35,11 @@ class ConfigError(ValueError):
     pass
 
 
-def validate_layout(cfg: dict) -> dict:
+def validate_layout(cfg: dict, info: dict | None = None) -> dict:
     """Check a display's config (name and pages) from the admin page and
-    return a clean copy. Raises ConfigError with a message for people."""
+    return a clean copy. Raises ConfigError with a message for people.
+    `info` is what the display said in its hello; a wide one takes more tiles."""
+    per_page, max_tiles = E.tile_limits(info)
     if not isinstance(cfg, dict):
         raise ConfigError("config must be an object")
     name = cfg.get("name", "")
@@ -95,12 +97,12 @@ def validate_layout(cfg: dict) -> dict:
             if t.get("wide") is not None:
                 clean["wide"] = bool(t["wide"])
             tiles.append(clean)
-        if len(tiles) > E.MAX_TILES_PER_PAGE:
-            raise ConfigError(f"page '{pname}' has {len(tiles)} tiles; the most is {E.MAX_TILES_PER_PAGE}")
+        if len(tiles) > per_page:
+            raise ConfigError(f"page '{pname}' has {len(tiles)} tiles; the most is {per_page}")
         total += len(tiles)
         out_pages.append({"name": pname, "tiles": tiles})
-    if total > E.MAX_TILES:
-        raise ConfigError(f"{total} tiles in all; a display holds at most {E.MAX_TILES}")
+    if total > max_tiles:
+        raise ConfigError(f"{total} tiles in all; a display holds at most {max_tiles}")
     rich = sum(1 for p in out_pages for t in p["tiles"]
                if E.drawn_kind(t["entity"], t) in ("graph", "gauge", "weather", "media"))
     if rich > E.MAX_RICH_TILES:
@@ -170,7 +172,7 @@ class Registry:
     def set_layout(self, display_id: str, cfg: dict) -> dict:
         if not DISPLAY_ID.match(display_id):
             raise ConfigError(f"bad display id {display_id!r}")
-        clean = validate_layout(cfg)
+        clean = validate_layout(cfg, self._displays.get(display_id, {}).get("info"))
         if "scenes" not in cfg:             # leave the strip alone if the caller did not mention it
             del clean["scenes"]
         missing = [x for x in clean.get("scenes", []) if x not in self._scenes]

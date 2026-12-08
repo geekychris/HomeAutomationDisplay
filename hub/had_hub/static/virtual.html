@@ -39,6 +39,7 @@ footer a { color: inherit; }
 .tile.button.flash { background: #8a6a1a; }
 .tile.na { opacity: .45; }
 .tile .name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 22px; }
+.tile.light .name, .tile.switch .name, .tile.button .name, .tile.sensor .name { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow-wrap: break-word; flex: none; }
 .tile .sub { font-size: var(--f-small); color: #bbb; margin-top: 2px; }
 .tile .pwr { position: absolute; top: 7px; right: 8px; color: #888; }
 .tile.on .pwr { color: #f5a623; }
@@ -110,6 +111,17 @@ footer a { color: inherit; }
 #screen.has-strip .climate .set button { width: 34px; height: 34px; }
 #screen.has-strip .climate .mode { height: 24px; }
 #screen.has-strip .toast { bottom: 38px; }
+/* The 9" with a crowded page (more than 8 columns' worth of tiles): 4 x 3,
+   or 6 x 3 past 12, everything 0.65 the size, as the firmware draws it.
+   draw() sets --tw and --th. */
+.big #screen.dense { --f-small: 6.4px; --f-body: 7.2px; --f-mid: 9.6px; --f-big: 14.4px; }
+#screen.dense .grid { gap: 3.9px; padding: 3.9px; }
+#screen.dense .tile { padding: 5.2px; border-radius: 5.2px; }
+#screen.dense .tile.wide { width: calc(var(--tw) * 2 + 3.9px); }
+#screen.dense .tile .pwr { top: 4.5px; right: 5.2px; }
+#screen.dense .sw { right: 6.5px; bottom: 6.5px; width: 32.5px; height: 16.9px; border-radius: 8.5px; }
+#screen.dense .sw::after { top: 2px; left: 2px; width: 12.9px; height: 12.9px; }
+#screen.dense .tile.on .sw::after { left: 17.6px; }
 .strip { height: 30px; display: flex; gap: 6px; padding: 3px 6px; overflow-x: auto; scrollbar-width: none; background: #1c1f23; }
 .strip .chip { flex: none; height: 24px; padding: 0 12px; border-radius: 12px; border: 0; background: #3a4048; color: #f0f0f0;
   font: var(--f-body) Montserrat, system-ui, sans-serif; cursor: pointer; white-space: nowrap; }
@@ -223,6 +235,17 @@ function draw() {
   const kids = [bar, grid];
   const sceneList = layout?.scenes || [];
   screen.classList.toggle("has-strip", sceneList.length > 0);
+  const cells = pages.length ? pages[page].tiles.reduce((n, t) => n + (t.w >= 2 ? 2 : 1), 0) : 0;
+  const dense = BOARD === "p4" && cells > 8;
+  screen.classList.toggle("dense", dense);
+  if (dense) {
+    const cols = cells > 12 ? 6 : 4, gap = 3.9, gridH = sceneList.length ? 180 : 210;
+    screen.style.setProperty("--tw", `${(409.6 - (cols + 1) * gap) / cols}px`);
+    screen.style.setProperty("--th", `${(gridH - 4 * gap) / 3}px`);
+  } else {
+    screen.style.removeProperty("--tw");
+    screen.style.removeProperty("--th");
+  }
   if (sceneList.length) kids.push(strip(sceneList));
   if (confirmScene) kids.push(confirmBox(confirmScene));
   if (Date.now() < identifyUntil) {
@@ -279,6 +302,7 @@ function tile(t, s) {
   const d = el("div", "tile");
   if (!s.ok) d.classList.add("na");
   if (t.k === "light" || t.k === "switch") {
+    d.classList.add(t.k);
     if (s.on) d.classList.add("on");
     d.append(el("div", "name", t.n), el("div", "pwr", ICON[t.ic] || "⏻"));
     // The hub's own words (covers, locks...) when it sends them.

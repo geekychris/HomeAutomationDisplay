@@ -91,7 +91,9 @@ changed in the admin page.
 
 With no tiles, `pages` is empty and `msg` says what to do
 ("Not set up yet..."). Limits, enforced by the hub: 6 pages, 8 tiles a page,
-24 tiles in all, names 23 bytes, page names 15, entity ids 63.
+24 tiles in all (18 a page and 48 in all for a display whose hello says it is
+at least 800 px wide), names 47 bytes (firmware before 0.6.1 keeps 23), page
+names 15, entity ids 63.
 
 Tile kinds (`k`), and what each Home Assistant domain becomes, are in
 [entities.md](entities.md):

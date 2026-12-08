@@ -43,9 +43,27 @@ from . import widgets as W
 MAX_PAGES = 6
 MAX_TILES_PER_PAGE = 8
 MAX_TILES = 24
+# Displays at least LARGE_WIDTH pixels wide (the 9" panel) draw a crowded
+# page smaller, so they take more: up to 18 a page (6 x 3), 48 in all.
+LARGE_WIDTH = 800
+MAX_TILES_PER_PAGE_LARGE = 18
+MAX_TILES_LARGE = 48
+
+
+def is_large(info: dict | None) -> bool:
+    """Whether a display (its hello: w, h) gets the larger tile limits."""
+    try:
+        return int((info or {}).get("w") or 0) >= LARGE_WIDTH
+    except (TypeError, ValueError):
+        return False
+
+
+def tile_limits(info: dict | None) -> tuple[int, int]:
+    """(tiles a page, tiles in all) for a display."""
+    return (MAX_TILES_PER_PAGE_LARGE, MAX_TILES_LARGE) if is_large(info) else (MAX_TILES_PER_PAGE, MAX_TILES)
 MAX_RICH_TILES = 6      # graph, gauge, weather and media tiles on one display
 MAX_ENTITY_ID = 63      # bytes
-MAX_NAME = 23           # bytes
+MAX_NAME = 47           # bytes (HUB_NAME_LEN - 1; firmware before 0.6.1 keeps 23)
 MAX_PAGE_NAME = 15      # bytes
 MAX_VAL = 11            # bytes: sensor value
 MAX_UNIT = 7            # bytes

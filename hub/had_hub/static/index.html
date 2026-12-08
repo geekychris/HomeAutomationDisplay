@@ -207,6 +207,14 @@ function describe(e) {
   if (e.kind === "sensor") return `${e.state}${a.unit_of_measurement ? " " + a.unit_of_measurement : ""}`;
   return e.state;
 }
+// Tile limits for the selected display: a wide one (the 9") draws a crowded
+// page smaller, so it takes more tiles.
+const lim = () => {
+  const d = displays.find(x => x.id === selected);
+  const big = (d?.info?.w || 0) >= info.limits.large_width;
+  return big ? { page: info.limits.tiles_per_page_large, tiles: info.limits.tiles_large }
+             : { page: info.limits.tiles_per_page, tiles: info.limits.tiles };
+};
 const nameOf = id => entities[id]?.attributes.friendly_name || id;
 const areaOf = id => entities[id]?.attributes.area || "";
 
@@ -257,7 +265,7 @@ function renderEditor() {
       h("button", { onclick: identify, disabled: !d.online, title: "Show the display's id on its screen for 10 s" }, "Identify"),
       h("button", { onclick: remove, title: "Forget this display" }, "Forget")),
     h("p", { class: "small muted" },
-      `${d.id} · ${d.info?.name || ""} · ${d.info?.ip || "no address yet"} · firmware ${d.info?.fw || "?"} · ${total}/${info.limits.tiles} tiles`),
+      `${d.id} · ${d.info?.name || ""} · ${d.info?.ip || "no address yet"} · firmware ${d.info?.fw || "?"} · ${total}/${lim().tiles} tiles`),
     ...draft.pages.map((p, pi) => renderPage(p, pi)),
     renderStrip(),
     h("div", { class: "row", style: "margin-top:12px" },
@@ -272,7 +280,7 @@ function renderEditor() {
 }
 
 function renderPage(p, pi) {
-  const full = p.tiles.length >= info.limits.tiles_per_page;
+  const full = p.tiles.length >= lim().page;
   const isTarget = pi === target;
   return h("div", { class: "page" + (isTarget ? " target" : ""), onclick: ev => {
       // Clicking a page (not one of its controls) makes it the one the house panel adds to.
@@ -286,9 +294,9 @@ function renderPage(p, pi) {
     ...p.tiles.map((t, ti) => renderTile(p, t, ti)),
     h("div", { class: "row", style: "margin-top:8px" },
       isTarget
-        ? h("span", { class: "target-note" }, full ? `Page full (${info.limits.tiles_per_page} tiles)` : "Adding here: use + Add in the house list")
+        ? h("span", { class: "target-note" }, full ? `Page full (${lim().page} tiles)` : "Adding here: use + Add in the house list")
         : h("button", { disabled: full, onclick: () => { setTarget(pi); focusSearch(); } },
-            full ? `Page full (${info.limits.tiles_per_page} tiles)` : "+ Add tiles here")));
+            full ? `Page full (${lim().page} tiles)` : "+ Add tiles here")));
 }
 
 function renderTile(p, t, ti) {
@@ -594,7 +602,7 @@ function renderAddTo() {
     draft.pages.length
       ? h("select", { onchange: ev => setTarget(+ev.target.value) },
           ...draft.pages.map((p, i) => h("option", { value: i, selected: i === target },
-            `${p.name || "Page " + (i + 1)} (${p.tiles.length}/${info.limits.tiles_per_page})`)))
+            `${p.name || "Page " + (i + 1)} (${p.tiles.length}/${lim().page})`)))
       : h("b", {}, "a new page"),
     ` of ${dname}`);
 }
@@ -608,8 +616,8 @@ function addButton(e) {
   const total = draft.pages.reduce((n, pg) => n + pg.tiles.length, 0);
   const elsewhere = draft.pages.find(pg => pg.tiles.some(t => t.entity === e.entity_id));
   let why = "";
-  if (total >= info.limits.tiles) why = `The display is full (${info.limits.tiles} tiles)`;
-  else if (p && p.tiles.length >= info.limits.tiles_per_page) why = `${p.name} is full: add a page, or pick another`;
+  if (total >= lim().tiles) why = `The display is full (${lim().tiles} tiles)`;
+  else if (p && p.tiles.length >= lim().page) why = `${p.name} is full: add a page, or pick another`;
   else if (!p && draft.pages.length >= info.limits.pages) why = "No room for another page";
   return h("button", { class: "add", disabled: !!why, onclick: () => addTile(e.entity_id),
     title: why || (elsewhere ? `Also on ${elsewhere.name}. ` : "") + `Add to ${p ? p.name : "a new page"}` }, "+ Add");

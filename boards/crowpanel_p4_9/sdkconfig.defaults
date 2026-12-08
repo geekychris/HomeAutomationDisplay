@@ -58,3 +58,11 @@ CONFIG_BT_ENABLED=n
 # (the top-level file trims them for the 520 KB classic ESP32).
 CONFIG_LV_USE_CLIB_MALLOC=y
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+# ESP-Hosted starts from a constructor, before the scheduler, when only
+# ~160 KB of internal RAM is usable. With its task stacks there too it took
+# nearly all of it, and the idle task's stack then came from TCM, which
+# FreeRTOS refuses: a boot loop that a few hundred bytes of static RAM
+# could trigger. Its stacks and its SDIO buffers go to PSRAM instead (the
+# P4's DMA reaches PSRAM; ESP-Hosted's help names the P4 for this).
+CONFIG_ESP_HOSTED_DFLT_TASK_FROM_SPIRAM=y
+CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM=y

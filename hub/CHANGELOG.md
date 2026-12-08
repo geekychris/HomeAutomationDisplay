@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.6.1
+
+- **Whole entity names.** Names can be up to 47 bytes (was 23). On light,
+  switch, button and sensor tiles a long name wraps onto as many lines as
+  the tile has room for, and the state line moves down below it instead of
+  being drawn over. Firmware 0.6.1; older firmware still cuts names at 23.
+- **Crowded pages on the 9".** A display 800 px or wider takes up to 18
+  tiles a page (was 8) and 48 in all (was 24). The 9" shows a page with more
+  than 8 tiles' worth as 4 x 3, or 6 x 3 past 12, drawn smaller so it still
+  fits without scrolling; up to 8 looks as before. The small boards keep 8
+  a page. The virtual display draws it the same way.
+- Firmware 0.6.1 on the 9": ESP-Hosted's task stacks and SDIO buffers are
+  now in PSRAM. They had used nearly all the internal RAM there is before
+  the scheduler starts, so a small change elsewhere could make the board
+  reset in a loop at boot. 120 KB more internal RAM is free.
+- Firmware 0.6.1, touch: a GT911 that stops answering (it can wedge until
+  reset) is now reset and set up again, every 3 s until it answers. Its
+  driver's per-read error logs are off: they flooded the serial port and
+  stalled the UI task, so the screen looked frozen.
+
 ## 0.6.0
 
 - **Graph and gauge tiles.** A numeric sensor's tile can show its history as
