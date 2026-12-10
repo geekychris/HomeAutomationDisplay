@@ -37,7 +37,7 @@ SUPERVISOR_WS = "ws://supervisor/core/websocket"
 # Fire this event (from an automation, a script or Developer tools) to alert
 # displays: see docs/alerts.md.
 ALERT_EVENT = "had_alert"
-HOUSE_EVENTS = (ALERT_EVENT, "had_play", "had_stop", "had_timer")   # alert; the radio; a timer
+HOUSE_EVENTS = (ALERT_EVENT, "had_message", "had_play", "had_stop", "had_timer")   # alert, message; radio; timer
 TTS_OPTIONS = {"preferred_format": "wav", "preferred_sample_rate": 16000,
                "preferred_sample_channels": 1, "preferred_sample_bytes": 2}
 REGISTRY_REFRESH = 15 * 60      # seconds: areas and precision change rarely
@@ -337,6 +337,9 @@ class HomeAssistantBackend(Backend):
 
     def time_zone(self) -> str | None:
         return self._time_zone
+
+    async def fire_event(self, event: str, data: dict) -> None:
+        await self._command({"type": "fire_event", "event_type": event, "event_data": data})
 
     def _rest_base(self) -> str:
         """ws://host:8123/api/websocket -> http://host:8123;

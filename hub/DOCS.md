@@ -54,6 +54,12 @@ later; older displays show a plain value.
 - **radio**: radio stations for displays with a speaker (a name and a
   stream URL each). Once you edit the list on the admin page, the hub keeps
   that one instead.
+- **mqtt**: take messages for the displays from MQTT and add a Display
+  Hub device to Home Assistant (notify entities, an unacknowledged-messages
+  sensor), using the Mosquitto broker add-on. On by default; without
+  Mosquitto it just waits for one.
+- **mqtt_url**: only for a broker other than the Mosquitto add-on:
+  `mqtt://user:password@host:1883`.
 - **firmware_download**: at start, download the display firmware released
   with this version of the add-on from GitHub. Turn it off to offer only
   the images you upload.
@@ -65,6 +71,15 @@ Alerts with speech (the `had_alert` event), the radio (`had_play`,
 hours: see docs/alerts.md in the repository. The admin page has an
 **Audio** section (an Announce box and the radio stations) and **Screen &
 sound** settings per display.
+
+## Messages
+
+A list on **Messages** tiles and popups with severities (info, notice,
+warning, critical), acknowledged from any display. Send them from the admin
+page's **Messages** section, Home Assistant's `notify.send_message` with
+the Display Hub notify entities, the `had_message` event, or MQTT
+(`had/message`). Someone acknowledging fires `had_message_ack`. See
+docs/messages.md in the repository.
 
 ## Firmware updates
 

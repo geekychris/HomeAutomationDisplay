@@ -32,6 +32,7 @@
 #include "calc.h"
 #include "speaker.h"
 #include "clock.h"
+#include "messages.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -183,6 +184,7 @@ static const char *icon_symbol(hub_icon_t ic)
     case HUB_IC_CALC:  return LV_SYMBOL_KEYBOARD;
     case HUB_IC_SPEAKER: return LV_SYMBOL_AUDIO;
     case HUB_IC_CLOCK: return LV_SYMBOL_BELL;
+    case HUB_IC_MSG:   return LV_SYMBOL_LIST;
     default:           return LV_SYMBOL_POWER;
     }
 }
@@ -298,6 +300,7 @@ static void on_tool(lv_event_t *e)
     if (u->tool == HUB_TOOL_CALC) calc_open();
     else if (u->tool == HUB_TOOL_SPEAKER) speaker_open();
     else if (u->tool == HUB_TOOL_CLOCK) clock_open();
+    else if (u->tool == HUB_TOOL_MSGS) messages_open();
 }
 
 static void on_press(lv_event_t *e)
@@ -545,6 +548,12 @@ static void update(ui_tile_t *u, const hub_tile_t *t, const hub_extra_t *X)
             char st[32] = "";
             if (u->tool == HUB_TOOL_SPEAKER) snprintf(st, sizeof(st), "%s", hub_radio_playing());
             else if (u->tool == HUB_TOOL_CLOCK) clock_status(st, sizeof(st));
+            else if (u->tool == HUB_TOOL_MSGS) {
+                uint32_t c;
+                messages_status(st, sizeof(st), &c);
+                if (c) lv_obj_set_style_text_color(u->sub, lv_color_hex(c), 0);
+                else lv_obj_remove_local_style_prop(u->sub, LV_STYLE_TEXT_COLOR, 0);
+            }
             set_text(u->sub, st[0] ? st : "Open");
             break;
         }
@@ -1081,6 +1090,9 @@ static void watch(lv_timer_t *timer)
     int tsecs;
     char tname[24];
     if (hub_take_timer(&tsecs, tname, sizeof(tname))) clock_add_timer(tsecs, tname);
+
+    // Messages: popups, and the list if it is open.
+    messages_tick();
 
     // An alert: the overlay card, for as long as the hub says (or a tap).
     hub_alert_t al;

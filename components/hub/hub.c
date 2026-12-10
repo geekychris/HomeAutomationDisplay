@@ -27,7 +27,8 @@ static const char *TAG = "hub";
 
 void hub_web_start(void);         // hub_web.c
 
-#define PROTO        3           // 2: graph, gauge, weather and media tiles, wide tiles; 3: calc tiles, alerts
+#define PROTO        4           // 2: graph, gauge, weather and media tiles, wide tiles; 3: calc tiles, alerts;
+                                    // 4: messages
 #define MAX_MSG      8192           // a full layout is ~3 KB
 #define REDISCOVER_S 30             // offline this long: ask mDNS again (the hub may have moved)
 
@@ -187,9 +188,11 @@ static void on_layout(const cJSON *m)
             else if (!strcmp(k, "calc"))    T->kind = HUB_BUTTON;
             else if (!strcmp(k, "speaker")) T->kind = HUB_BUTTON;
             else if (!strcmp(k, "clock"))   T->kind = HUB_BUTTON;
+            else if (!strcmp(k, "messages")) T->kind = HUB_BUTTON;
             else continue;              // a kind this firmware does not know: skip it
             T->tool = !strcmp(k, "calc") ? HUB_TOOL_CALC : !strcmp(k, "speaker") ? HUB_TOOL_SPEAKER
-                    : !strcmp(k, "clock") ? HUB_TOOL_CLOCK : HUB_TOOL_NONE;
+                    : !strcmp(k, "clock") ? HUB_TOOL_CLOCK : !strcmp(k, "messages") ? HUB_TOOL_MSGS
+                    : HUB_TOOL_NONE;
             T->extra = -1;
             if (T->kind >= HUB_GRAPH && T->kind <= HUB_MEDIA) {
                 // The newer tiles keep more than the state: give them a slot,
@@ -219,6 +222,7 @@ static void on_layout(const cJSON *m)
             if (T->tool == HUB_TOOL_CALC) T->icon = HUB_IC_CALC;
             if (T->tool == HUB_TOOL_SPEAKER) T->icon = HUB_IC_SPEAKER;
             if (T->tool == HUB_TOOL_CLOCK) T->icon = HUB_IC_CLOCK;
+            if (T->tool == HUB_TOOL_MSGS) T->icon = HUB_IC_MSG;
             copy_str(T->entity, sizeof(T->entity), cJSON_GetObjectItem(t, "e"));
             copy_str(T->name, sizeof(T->name), cJSON_GetObjectItem(t, "n"));
             T->dimmable = cJSON_IsTrue(cJSON_GetObjectItem(t, "dim"));
@@ -448,6 +452,167 @@ bool hub_take_alert(hub_alert_t *a)
     return true;
 }
 
+// ---------------------------------------------------------------- messages
+
+// The list, and popups and closings waiting for the dashboard. Allocated by
+// hub_start (PSRAM on the P4), so no static memory: see s_layout_p.
+#define MAX_POP 4
+typedef struct {
+    hub_msg_t   list[HUB_MAX_MSGS];
+    int         n;
+    uint32_t    seq;
+    hub_popup_t pop[MAX_POP];
+    int         npop;
+    char        unpop[MAX_POP][24];
+    int         nunpop;
+} msgs_t;
+static msgs_t *s_msgs;
+
+static void msg_from(hub_msg_t *d, const cJSON *j)
+{
+    memset(d, 0, sizeof(*d));
+    copy_str(d->id, sizeof(d->id), cJSON_GetObjectItem(j, "id"));
+    copy_str(d->title, sizeof(d->title), cJSON_GetObjectItem(j, "ttl"));
+    copy_str(d->text, sizeof(d->text), cJSON_GetObjectItem(j, "msg"));
+    const cJSON *ts = cJSON_GetObjectItem(j, "ts");
+    d->ts = cJSON_IsNumber(ts) ? (uint32_t)ts->valuedouble : 0;     // not num_or: a float loses seconds
+    const int sv = (int)num_or(cJSON_GetObjectItem(j, "sv"), 0);
+    d->sv = sv < 0 ? 0 : sv > 3 ? 3 : sv;
+    d->ack = num_or(cJSON_GetObjectItem(j, "ack"), 0) != 0;
+    d->acked = num_or(cJSON_GetObjectItem(j, "ad"), 0) != 0;
+}
+
+static void on_msgs(const cJSON *m)
+{
+    if (!s_msgs) return;
+    hub_lock();
+    s_msgs->n = 0;
+    const cJSON *j;
+    cJSON_ArrayForEach(j, cJSON_GetObjectItem(m, "l")) {
+        if (s_msgs->n >= HUB_MAX_MSGS) break;
+        msg_from(&s_msgs->list[s_msgs->n++], j);
+    }
+    s_msgs->seq++;
+    hub_unlock();
+}
+
+static void on_pop(const cJSON *m)
+{
+    if (!s_msgs) return;
+    hub_lock();
+    if (s_msgs->npop == MAX_POP) {          // the oldest waiting gives way
+        memmove(&s_msgs->pop[0], &s_msgs->pop[1], sizeof(hub_popup_t) * (MAX_POP - 1));
+        s_msgs->npop--;
+    }
+    hub_popup_t *p = &s_msgs->pop[s_msgs->npop++];
+    msg_from(&p->m, m);
+    p->seconds = (int)num_or(cJSON_GetObjectItem(m, "s"), 15);
+    copy_str(p->snd, sizeof(p->snd), cJSON_GetObjectItem(m, "snd"));
+    p->vol = (int)num_or(cJSON_GetObjectItem(m, "vol"), 100);
+    char snd[12];
+    snprintf(snd, sizeof(snd), "%s", p->snd);
+    const int vol = p->vol;
+    hub_unlock();
+    // The sound (or speech) now, as for an alert.
+    const char *path = cJSON_GetStringValue(cJSON_GetObjectItem(m, "path"));
+    char url[160] = "";
+    if (path && path[0] == '/') {
+        char base[96];
+        hub_base(base, sizeof(base));
+        snprintf(url, sizeof(url), "%s%s", base, path);
+    }
+    if (snd[0] || url[0]) alert_play(snd, url, vol);
+}
+
+static void on_unpop(const cJSON *m)
+{
+    if (!s_msgs) return;
+    const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(m, "id"));
+    if (!id) return;
+    hub_lock();
+    // Not shown yet: drop it. Shown: the dashboard closes it.
+    for (int i = 0; i < s_msgs->npop; i++)
+        if (!strcmp(s_msgs->pop[i].m.id, id)) {
+            memmove(&s_msgs->pop[i], &s_msgs->pop[i + 1], sizeof(hub_popup_t) * (s_msgs->npop - i - 1));
+            s_msgs->npop--;
+            i--;
+        }
+    if (s_msgs->nunpop < MAX_POP) snprintf(s_msgs->unpop[s_msgs->nunpop++], 24, "%s", id);
+    hub_unlock();
+}
+
+int hub_msgs(hub_msg_t *out, int max)
+{
+    if (!s_msgs) return 0;
+    hub_lock();
+    const int n = s_msgs->n < max ? s_msgs->n : max;
+    memcpy(out, s_msgs->list, sizeof(hub_msg_t) * n);
+    hub_unlock();
+    return n;
+}
+
+uint32_t hub_msgs_seq(void) { return s_msgs ? s_msgs->seq : 0; }
+
+bool hub_take_popup(hub_popup_t *p)
+{
+    if (!s_msgs || !s_msgs->npop) return false;
+    hub_lock();
+    const bool any = s_msgs->npop > 0;
+    if (any) {
+        *p = s_msgs->pop[0];
+        memmove(&s_msgs->pop[0], &s_msgs->pop[1], sizeof(hub_popup_t) * (s_msgs->npop - 1));
+        s_msgs->npop--;
+    }
+    hub_unlock();
+    return any;
+}
+
+bool hub_take_unpop(char *id, size_t n)
+{
+    if (!s_msgs || !s_msgs->nunpop) return false;
+    hub_lock();
+    const bool any = s_msgs->nunpop > 0;
+    if (any) {
+        snprintf(id, n, "%s", s_msgs->unpop[0]);
+        memmove(s_msgs->unpop[0], s_msgs->unpop[1], 24 * (s_msgs->nunpop - 1));
+        s_msgs->nunpop--;
+    }
+    hub_unlock();
+    return any;
+}
+
+bool hub_msg_ack(const char *id)
+{
+    char buf[80];
+    const int n = snprintf(buf, sizeof(buf), "{\"t\":\"ack\",\"id\":\"%.23s\"}", id);
+    if (!hub_send_raw(buf, n)) return false;
+    // Shown at once; the hub's new list confirms it.
+    hub_lock();
+    for (int i = 0; s_msgs && i < s_msgs->n; i++)
+        if (!strcmp(s_msgs->list[i].id, id)) { s_msgs->list[i].acked = true; s_msgs->seq++; }
+    hub_unlock();
+    return true;
+}
+
+bool hub_msg_remove(const char *id)
+{
+    char buf[80];
+    const int n = snprintf(buf, sizeof(buf), "{\"t\":\"del\",\"id\":\"%.23s\"}", id);
+    if (!hub_send_raw(buf, n)) return false;
+    // Gone at once; the hub's new list confirms it.
+    hub_lock();
+    const bool acked = !strcmp(id, "acked");
+    for (int i = 0; s_msgs && i < s_msgs->n; i++)
+        if (acked ? s_msgs->list[i].acked : !strcmp(s_msgs->list[i].id, id)) {
+            memmove(&s_msgs->list[i], &s_msgs->list[i + 1], sizeof(hub_msg_t) * (s_msgs->n - i - 1));
+            s_msgs->n--;
+            i--;
+            s_msgs->seq++;
+        }
+    hub_unlock();
+    return true;
+}
+
 // The hub offers firmware: fetch it from the hub we are connected to.
 static void on_ota(const cJSON *m)
 {
@@ -493,6 +658,12 @@ static void on_message(const char *text)
         on_ota(m);
     } else if (!strcmp(t, "alert")) {
         on_alert(m);
+    } else if (!strcmp(t, "msgs")) {
+        on_msgs(m);
+    } else if (!strcmp(t, "pop")) {
+        on_pop(m);
+    } else if (!strcmp(t, "unpop")) {
+        on_unpop(m);
     } else if (!strcmp(t, "scr")) {
         on_screen(m);
     } else if (!strcmp(t, "wake")) {
@@ -821,7 +992,11 @@ esp_err_t hub_start(void)
 #if CONFIG_IDF_TARGET_ESP32P4
     s_layout_p = heap_caps_calloc(1, sizeof(hub_layout_t), MALLOC_CAP_SPIRAM);
     if (!s_layout_p) return ESP_ERR_NO_MEM;
+    s_msgs = heap_caps_calloc(1, sizeof(msgs_t), MALLOC_CAP_SPIRAM);
+#else
+    s_msgs = calloc(1, sizeof(msgs_t));
 #endif
+    if (!s_msgs) ESP_LOGW(TAG, "no memory for messages: the list stays empty");
     lock_handle();
     ESP_LOGI(TAG, "display id %s (last start: %s)", s_id, ota_reset_reason());
     ota_boot_check();

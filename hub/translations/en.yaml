@@ -43,3 +43,14 @@ configuration:
       Stations for displays with a speaker (the 9"), each a name and a
       stream URL (MP3, AAC, ...). They appear on the display's Speaker tile,
       and automations can start one with the had_play event.
+  mqtt:
+    name: Use MQTT
+    description: >-
+      Take messages for the displays from MQTT (had/message) and add a
+      "Display Hub" device to Home Assistant with notify entities, so
+      notify.send_message reaches the displays. Uses the Mosquitto add-on.
+  mqtt_url:
+    name: MQTT broker
+    description: >-
+      Only if the broker is not the Mosquitto add-on:
+      mqtt://user:password@host:1883.

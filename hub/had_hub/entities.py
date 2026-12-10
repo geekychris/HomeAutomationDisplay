@@ -115,9 +115,10 @@ WIDE_BY_DEFAULT = {"climate", "weather", "media", "graph"}
 # What firmware older than protocol 2 gets instead of the newer kinds.
 OLD_KIND = {"weather": "sensor", "media": "sensor", "graph": "sensor", "gauge": "sensor"}
 # Kinds that need a newer protocol: left out of the layout for older firmware.
-MIN_PROTO = {"calc": 3, "speaker": 3, "clock": 3}
+MIN_PROTO = {"calc": 3, "speaker": 3, "clock": 3, "messages": 4}
 # The hub's tools: entity -> the kind the display draws.
-TOOL_KINDS = {"tool.calculator": "calc", "tool.speaker": "speaker", "tool.clock": "clock"}
+TOOL_KINDS = {"tool.calculator": "calc", "tool.speaker": "speaker", "tool.clock": "clock",
+              "tool.messages": "messages"}
 
 # Icon hints for the tile's corner. The display falls back to a power symbol
 # for anything it does not know.
@@ -298,7 +299,7 @@ def tile_def(entity_id: str, e: EntityState | None, cfg: dict, proto: int = 2) -
             t["wn"] = warn
         if bad is not None:
             t["bd"] = bad
-    if kind in ("calc", "speaker", "clock"):
+    if kind in ("calc", "speaker", "clock", "messages"):
         t["ic"] = kind
     icon = ICON_BY_DOMAIN.get(entity_id.split(".", 1)[0])
     if icon:
