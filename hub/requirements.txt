@@ -1,3 +1,4 @@
 aiohttp>=3.9
 zeroconf>=0.130
 tzdata>=2024.1
+aiomqtt>=2.3,<3

@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.9.0
+
+- **Messages.** Each one has a severity: info, notice, warning or critical.
+  - A **Messages** tile (`tool.messages`) holds a scrollable list, and the
+    tile shows how many messages are waiting.
+  - **Popups** cover whatever is on screen, wake a dimmed screen, and stay
+    for a set time or until answered. A critical one repeats its sound until
+    someone acknowledges it.
+  - Acknowledging on one display clears the message everywhere, and fires
+    `had_message_ack`.
+  - Each severity has defaults (popup, how long, acknowledgement, list,
+    sound) on the admin page. A message can override them.
+  - Messages can be removed (✕, or Clear acknowledged) on a display, on
+    the admin page or over MQTT.
+  - Sending a message with the same `id` replaces the old one.
+  - `expires` removes a message by itself.
+- **MQTT.** The hub uses the Mosquitto add-on by itself (`services:
+  mqtt:want`).
+  - Topics: `had/message[/<display>]`, `had/ack`, `had/clear`, and
+    `had/message/<id>/ack` out.
+  - MQTT discovery adds a **Display Hub** device: a notify entity for all
+    displays and one for each display, an "Unacknowledged messages" sensor,
+    and an "Acknowledge all" button. So `notify.send_message` in Home
+    Assistant's UI and automations reaches the displays.
+  - New options `mqtt` and `mqtt_url`.
+- **Other ways to send:** the `had_message` event, the admin page's new
+  Messages section (send, history, defaults) and `/api/messages`.
+- Firmware 0.8 displays get message popups as their alert banner.
+- `POST /api/displays/<id>/update?force=1` reinstalls the hub's firmware
+  for a display even when it isn't newer (a rebuilt image).
+
 ## 0.8.0
 
 - **Sound on the 9".** Alerts with a built-in sound (chime, doorbell,

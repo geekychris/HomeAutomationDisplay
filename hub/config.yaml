@@ -1,6 +1,6 @@
 # Home Assistant add-on: the display hub.
 name: Display Hub
-version: "0.8.0"
+version: "0.9.0"
 slug: display_hub
 description: Wall-panel hub for ESP32 Cheap Yellow Display touchscreens - pick which entities each display shows.
 url: https://github.com/geekychris/HomeAutomationDisplay
@@ -15,6 +15,9 @@ boot: auto
 host_network: true
 # A token for HA's WebSocket API, through the Supervisor.
 homeassistant_api: true
+# The Mosquitto add-on's broker, for messages and MQTT discovery (if installed).
+services:
+  - mqtt:want
 # The admin page in HA's sidebar, behind HA's own login.
 ingress: true
 ingress_port: 8390
@@ -30,6 +33,8 @@ options:
   stocks: []
   currencies: []
   radio: []
+  mqtt: true
+  mqtt_url: ""
 schema:
   lan_admin: bool
   mdns: bool
@@ -44,3 +49,5 @@ schema:
   radio:
     - name: str
       url: url
+  mqtt: bool
+  mqtt_url: str?

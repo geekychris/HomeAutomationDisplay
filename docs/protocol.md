@@ -1,4 +1,4 @@
-# Display protocol (version 2)
+# Display protocol (version 4)
 
 How a display and the hub talk. The firmware (`components/hub/hub.c`), the
 virtual display (`hub/had_hub/static/virtual.html`) and the hub
@@ -24,6 +24,9 @@ Keys are short because the display parses them on a chip with ~50 KB free.
 {"t":"hello","id":"cyd-a1b2c3","name":"home-display-a1b2c3","fw":"0.7.0","proto":2,"w":320,"h":240,"board":"cyd28",
  "ota":1,"rst":"power","up":9}
 ```
+
+Since firmware 0.9.0 (protocol 4): the display takes `messages` tiles and
+the `msgs`, `pop` and `unpop` messages below, and sends `ack`.
 
 Since firmware 0.8.0 (protocol 3): `aud` is 1 on a display with a speaker,
 and the display takes `calc`, `speaker` and `clock` tiles and the alert,
@@ -57,6 +60,12 @@ done, about every 5 %), `ok` (written and checked; restarting into it) or
 {"t":"ota","st":"dl","pct":40}
 {"t":"ota","st":"fail","pct":12,"msg":"checksum mismatch"}
 ```
+
+**ack**: someone acknowledged a message (protocol 4). The hub marks it
+done everywhere. `{"t":"ack","id":"garage"}`
+
+**del**: someone removed a message from the list (protocol 4), or `acked`:
+the acknowledged ones. It goes from every display. `{"t":"del","id":"garage"}`
 
 **say**: the speaker tile's speech test: the hub speaks `msg` back on this
 display (an `alert` with speech). `{"t":"say","msg":"This is Kitchen."}`
@@ -241,7 +250,8 @@ Protocol 3 adds to `layout`: `scr` (the screen, as in the `scr` message),
 `PST8PDT,M3.2.0,M11.1.0`) and, for a display with a speaker, `radio`: the
 stations, each a name and the path of its stream on the hub
 (`[{"n":"KEXP","p":"/stream/0.wav"}]`). Tiles of kind `calc`, `speaker` and
-`clock` open a tool on the display; older firmware is not sent them.
+`clock` (and `messages`, protocol 4) open a tool on the display; older
+firmware is not sent them.
 
 **alert**: a banner (`ttl`, `msg`, for `s` seconds) and, on a display with
 a speaker, a built-in sound `snd` (chime, doorbell, alarm, timer, or "")
@@ -250,6 +260,28 @@ and speech: a WAV at `path` on the hub, at `vol` % of the display's volume.
 ```json
 {"t":"alert","snd":"doorbell","ttl":"Doorbell","msg":"Someone is at the front door","s":20,"vol":80,"path":"/audio/3fa1c2d4e5b6a798.wav"}
 ```
+
+**msgs** (protocol 4): the display's message list, newest first, sent when
+it connects and whenever the list changes. `sv` is the severity (0 info,
+1 notice, 2 warning, 3 critical), `ts` when it was sent (Unix time), `ack`
+1 if it needs acknowledging, `ad` 1 once it has been. At most 20, and the
+message stays under 7 KB.
+
+```json
+{"t":"msgs","l":[{"id":"garage","sv":2,"ttl":"Garage","msg":"The door is open","ts":1796944793,"ack":1,"ad":0}]}
+```
+
+**pop** (protocol 4): show a message as a popup: the same fields, plus `s`
+(seconds it stays up; 0: until answered), `snd` and `vol` (as for `alert`),
+and `path` (speech, when asked for). When the display reconnects, the hub
+sends the newest popups still waiting to be acknowledged again.
+
+```json
+{"t":"pop","id":"smoke","sv":3,"ttl":"Smoke alarm","msg":"Smoke in the hallway","ts":1796944800,"s":0,"ack":1,"snd":"alarm","vol":100}
+```
+
+**unpop** (protocol 4): close that popup if it is showing; it was
+acknowledged elsewhere, removed or expired. `{"t":"unpop","id":"smoke"}`
 
 **play** / **stop**: the radio. `p` is a stream on the hub (a 16-bit PCM
 WAV with no end), `n` its name, `vol` (optional) sets the display's volume.

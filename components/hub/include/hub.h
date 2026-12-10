@@ -68,11 +68,11 @@ typedef union {
 } hub_extra_t;
 
 // The tile's corner symbol, from the layout's "ic".
-typedef enum { HUB_IC_POWER, HUB_IC_FAN, HUB_IC_COVER, HUB_IC_BELL, HUB_IC_LOCK, HUB_IC_PLAY, HUB_IC_CALC, HUB_IC_SPEAKER, HUB_IC_CLOCK } hub_icon_t;
+typedef enum { HUB_IC_POWER, HUB_IC_FAN, HUB_IC_COVER, HUB_IC_BELL, HUB_IC_LOCK, HUB_IC_PLAY, HUB_IC_CALC, HUB_IC_SPEAKER, HUB_IC_CLOCK, HUB_IC_MSG } hub_icon_t;
 
 // Tiles that open something on the display itself rather than act on an
 // entity: drawn as a button.
-typedef enum { HUB_TOOL_NONE, HUB_TOOL_CALC, HUB_TOOL_SPEAKER, HUB_TOOL_CLOCK } hub_tool_t;
+typedef enum { HUB_TOOL_NONE, HUB_TOOL_CALC, HUB_TOOL_SPEAKER, HUB_TOOL_CLOCK, HUB_TOOL_MSGS } hub_tool_t;
 
 typedef struct {
     char       entity[HUB_ENTITY_LEN];
@@ -144,6 +144,33 @@ typedef struct {
     int  seconds;
 } hub_alert_t;
 bool hub_take_alert(hub_alert_t *a);
+
+// Messages from the hub (docs/messages.md): a list for the Messages tile,
+// newest first, and popups. Severity 0 info, 1 notice, 2 warning, 3 critical.
+#define HUB_MAX_MSGS 20
+typedef struct {
+    char     id[24];
+    char     title[32];
+    char     text[140];
+    uint32_t ts;                    // when it was sent (Unix time)
+    uint8_t  sv;
+    bool     ack;                   // needs acknowledging
+    bool     acked;                 // and has been (on any display)
+} hub_msg_t;
+typedef struct {
+    hub_msg_t m;
+    int  seconds;                   // how long it stays up; 0: until acknowledged or dismissed
+    char snd[12];                   // its sound ("" none), played already; repeat it for critical
+    int  vol;
+} hub_popup_t;
+// Copies the list (at most `max`); returns how many. hub_msgs_seq() goes up
+// when it changes.
+int  hub_msgs(hub_msg_t *out, int max);
+uint32_t hub_msgs_seq(void);
+bool hub_take_popup(hub_popup_t *p);                // a new popup, oldest first
+bool hub_take_unpop(char *id, size_t n);            // a popup acknowledged elsewhere: close it
+bool hub_msg_ack(const char *id);                   // acknowledge (everywhere); false if offline
+bool hub_msg_remove(const char *id);                // remove (everywhere); "acked": the acknowledged ones
 
 // The speaker, on boards with one (board_has_audio()).
 #define HUB_MAX_RADIO 8

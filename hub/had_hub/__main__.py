@@ -28,6 +28,8 @@ from . import __version__
 from .backends import HomeAssistantBackend, MockBackend
 from .feeds import Feeds, WithFeeds, parse_symbols
 from .firmware import Firmware
+from .messages import Messages
+from .mqtt import MqttBridge, parse_url
 from .registry import Registry
 from .server import Hub, advertise, lan_ip, make_app, unadvertise
 
@@ -92,6 +94,10 @@ def main(argv: list[str] | None = None) -> None:
                    help="currency pairs to make fx.* entities for, e.g. USD/MXN,EUR/USD")
     p.add_argument("--radio", default=os.environ.get("HUB_RADIO"),
                    help="radio stations for displays with a speaker: 'Name=URL,Name=URL'")
+    p.add_argument("--mqtt", default=os.environ.get("HUB_MQTT"),
+                   help="an MQTT broker for messages and HA discovery: mqtt://user:pass@host:1883 "
+                        "(an add-on finds Mosquitto by itself)")
+    p.add_argument("--no-mqtt", action="store_true", help="do not use MQTT")
     p.add_argument("-v", "--verbose", action="store_true")
     p.add_argument("--version", action="version", version=f"had_hub {__version__}")
     args = p.parse_args(argv)
@@ -148,8 +154,19 @@ def main(argv: list[str] | None = None) -> None:
                  (x.partition("=") for x in args.radio.split(",") if "=" in x)]
     else:
         radio = [r for r in opts.get("radio", []) if isinstance(r, dict)]
+    # Messages (messages.py), and MQTT to send them and to appear in Home
+    # Assistant (mqtt.py): as an add-on, the Mosquitto add-on's broker.
+    bridge = None
+    mqtt_url = args.mqtt or opts.get("mqtt_url") or None
+    if not args.no_mqtt and opts.get("mqtt", True) is not False and (mqtt_url or supervisor_token):
+        try:
+            broker = parse_url(mqtt_url) if mqtt_url else None
+        except ValueError as err:
+            sys.exit(f"had_hub: {err}")
+        bridge = MqttBridge(broker, supervisor_token=supervisor_token, version=__version__)
     hub = Hub(backend, Registry(config), admin_allowed=admin_allowed,
-              firmware=firmware, auto_update=auto_update, fetch_firmware=fetch, radio=radio)
+              firmware=firmware, auto_update=auto_update, fetch_firmware=fetch, radio=radio,
+              messages=Messages(Path(config).parent / "messages.json"), mqtt=bridge)
     app = make_app(hub)
 
     async def run() -> None:

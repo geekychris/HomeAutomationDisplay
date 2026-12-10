@@ -25,6 +25,7 @@ from aiohttp import WSMsgType, web
 from . import __version__
 from . import entities as E
 from . import firmware as F
+from . import messages as M
 from . import scenes as S
 from . import widgets as W
 from .backends.base import Backend
@@ -32,7 +33,7 @@ from .registry import ConfigError, Registry
 
 log = logging.getLogger(__name__)
 
-PROTO = 3
+PROTO = 4
 # Alerts (docs/alerts.md): the display's built-in sounds, and limits.
 SOUNDS = ("chime", "doorbell", "alarm", "timer", "none")
 MAX_ALERT_TITLE = 31
@@ -49,6 +50,12 @@ PUBLIC_PREFIXES = ("/static/", "/fw/", "/audio/", "/stream/")
 # The radio: streams converted for displays (ffmpeg), mono 32 kHz.
 STREAM_RATE = 32000
 MAX_RADIO = 8
+# Messages (docs/messages.md): how many a display's list holds, and how
+# many unacknowledged popups it gets again when it reconnects.
+MSGS_TO_DISPLAY = 20
+MSGS_MAX_BYTES = 7000           # the display reads messages of up to 8 KB
+REPOP = 3
+EXPIRE_TICK = 30
 # Reasons a display gives for its last start that mean it crashed or hung.
 CRASHES = {"panic": "a crash", "task_wdt": "a hang (watchdog)", "int_wdt": "a hang (watchdog)",
            "wdt": "a hang (watchdog)", "brownout": "a power dip (brownout)"}
@@ -115,8 +122,13 @@ class Hub:
     def __init__(self, backend: Backend, registry: Registry,
                  admin_allowed: Callable[[str | None], bool] | None = None,
                  firmware: F.Firmware | None = None, auto_update: bool = False,
-                 fetch_firmware: bool = False, radio: list[dict] | None = None) -> None:
+                 fetch_firmware: bool = False, radio: list[dict] | None = None,
+                 messages: M.Messages | None = None, mqtt=None) -> None:
         self.backend = backend
+        self.messages = messages or M.Messages(None)
+        self.mqtt = mqtt
+        if mqtt:
+            mqtt.hub = self
         self.registry = registry
         self.firmware = firmware
         self.auto_update = auto_update
@@ -431,6 +443,9 @@ class Hub:
             log.warning("display %s: firmware %s did not work there and was rolled back to %s",
                         display_id, hello["rb"], hello.get("fw"))
         self.push_layout(display_id)
+        self.send_messages(session, popups=True)
+        if self.mqtt:
+            asyncio.ensure_future(self.mqtt.announce())
         if self.auto_update:
             self.start_update(display_id)
         self._admin_displays()
@@ -495,6 +510,22 @@ class Hub:
             elif st == "ok":
                 log.info("display %s: update written, restarting", s.id)
             self._admin_displays()
+        elif t == "ack":
+            mid = str(m.get("id") or "")
+            msg = self.messages.get(mid)
+            if msg and self._is_for(s.id, msg["displays"]):
+                self.ack_message(mid, by=self.display_names().get(s.id, s.id))
+        elif t == "del":
+            # Remove a message (everywhere), or "acked": the acknowledged
+            # ones this display shows.
+            mid = str(m.get("id") or "")
+            if mid == "acked":
+                for msg in [x for x in self.messages.all() if x["acked"] and self._is_for(s.id, x["displays"])]:
+                    self.clear_messages(msg["id"])
+            else:
+                msg = self.messages.get(mid)
+                if msg and self._is_for(s.id, msg["displays"]):
+                    self.clear_messages(mid)
         elif t == "say":
             # The speaker panel's test: speak it back on that display.
             text = E.clip(str(m.get("msg") or ""), MAX_ALERT_TEXT)
@@ -508,17 +539,23 @@ class Hub:
     def alert_targets(self, which) -> list[DisplaySession]:
         """Connected displays an alert is for: an id, a display's name (any
         case), a list of those, or nothing / "all" for every display."""
+        return [s for display_id, s in self.sessions.items() if self._is_for(display_id, which)]
+
+    def _is_for(self, display_id: str, which) -> bool:
+        """Whether `which` (an id, a name, a list of those, or None/"all")
+        means this display."""
         if which in (None, "", "all") or which == ["all"]:
-            return list(self.sessions.values())
+            return True
         wanted = {str(w).strip().casefold() for w in (which if isinstance(which, list) else [which])}
-        out = []
-        for display_id, s in self.sessions.items():
-            d = self.registry.get(display_id) or {}
-            names = {display_id.casefold(), (d.get("name") or "").casefold(),
-                     (d.get("info", {}).get("name") or "").casefold()} - {""}
-            if names & wanted:
-                out.append(s)
-        return out
+        d = self.registry.get(display_id) or {}
+        names = {display_id.casefold(), (d.get("name") or "").casefold(),
+                 (d.get("info", {}).get("name") or "").casefold()} - {""}
+        return bool(names & wanted)
+
+    def display_names(self) -> dict[str, str]:
+        """Every known display: id -> the name people know it by."""
+        return {i: d.get("name") or d.get("info", {}).get("name") or i
+                for i, d in sorted(self.registry.displays().items())}
 
     async def alert(self, data: dict) -> dict:
         """Alert displays: a banner, a sound, and speech on displays with a
@@ -551,10 +588,13 @@ class Hub:
         return {"displays": [s.id for s in targets], "speech": bool(path)}
 
     async def _house_event(self, data: dict) -> None:
-        """An event from the house: had_alert, had_play or had_stop."""
+        """An event from the house: had_alert, had_message, had_play, had_stop
+        or had_timer."""
         kind = data.pop("_event", "had_alert")
         try:
-            if kind == "had_timer":
+            if kind == "had_message":
+                await self.post_message(data, source="automation")
+            elif kind == "had_timer":
                 self.timer(data)
             elif kind == "had_play":
                 self.play(data)
@@ -564,6 +604,188 @@ class Hub:
                 await self.alert(data)
         except ConfigError as err:
             log.warning("%s event: %s", kind, err)
+
+    # ------------------------------------------------------------ messages
+
+    def _msg_sessions(self, m: dict) -> list[DisplaySession]:
+        return [s for i, s in self.sessions.items() if self._is_for(i, m["displays"])]
+
+    def msgs_msg(self, display_id: str) -> dict:
+        """The display's message list, newest first."""
+        out, size = [], 0
+        for m in self.messages.all():
+            if m["list"] and self._is_for(display_id, m["displays"]):
+                item = {"id": m["id"], "sv": M.SEVERITIES.index(m["severity"]), "ttl": m["title"],
+                        "msg": m["text"], "ts": int(m["ts"]), "ack": int(m["ack"]), "ad": int(bool(m["acked"]))}
+                size += len(json.dumps(item))
+                if len(out) >= MSGS_TO_DISPLAY or size > MSGS_MAX_BYTES:
+                    break
+                out.append(item)
+        return {"t": "msgs", "l": out}
+
+    def pop_msg(self, m: dict, s: DisplaySession, path: str | None = None) -> dict:
+        p = {"t": "pop", "id": m["id"], "sv": M.SEVERITIES.index(m["severity"]), "ttl": m["title"],
+             "msg": m["text"], "ts": int(m["ts"]), "s": m["seconds"], "ack": int(m["ack"]),
+             "snd": "" if m["sound"] == "none" else m["sound"], "vol": m["volume"]}
+        quiet = self.quiet_volume(s.id)
+        if quiet is not None:
+            p["vol"] = min(p["vol"], quiet)
+        if path and s.hello.get("aud"):
+            p["path"] = path
+        return p
+
+    def _old_alert(self, m: dict, s: DisplaySession) -> dict:
+        """A popup for firmware before messages (0.8): its alert banner."""
+        a = {"t": "alert", "snd": "" if m["sound"] == "none" else m["sound"], "vol": m["volume"],
+             "ttl": E.clip(m["title"] or m["severity"].capitalize(), MAX_ALERT_TITLE),
+             "msg": E.clip(m["text"], MAX_ALERT_TEXT), "s": m["seconds"] or 600}
+        quiet = self.quiet_volume(s.id)
+        if quiet is not None:
+            a["vol"] = min(a["vol"], quiet)
+        return a
+
+    def send_messages(self, s: DisplaySession, popups: bool = False) -> None:
+        """The list; with popups, the newest unacknowledged ones again (a
+        display that was off, or restarted, still sees them)."""
+        if s.proto < 4:
+            return
+        s.send(self.msgs_msg(s.id))
+        if popups:
+            waiting = [m for m in self.messages.unacked()
+                       if m["popup"] and self._is_for(s.id, m["displays"])][-REPOP:]
+            for m in waiting:
+                s.send(self.pop_msg(m, s))
+
+    def _messages_changed(self) -> None:
+        self._admin_broadcast({"t": "messages"})
+        if self.mqtt:
+            self.mqtt.publish_state()
+
+    async def post_message(self, data: dict, source: str = "api") -> dict:
+        """Store a message and send it to its displays. Raises ConfigError."""
+        m = self.messages.add(data, source)
+        targets = self._msg_sessions(m)
+        path = None
+        if m["popup"] and m["speak"] and any(s.hello.get("aud") for s in targets):
+            path = await self._speech(" ".join(x for x in (m["title"], m["text"]) if x), None)
+        for s in targets:
+            if s.proto >= 4:
+                s.send(self.msgs_msg(s.id))
+                if m["popup"]:
+                    s.send(self.pop_msg(m, s, path))
+            elif m["popup"]:
+                s.send(self._old_alert(m, s))
+        log.info("message %s (%s, %s) %r to %s", m["id"], m["severity"], source, m["title"] or m["text"],
+                 ", ".join(s.id for s in targets) or "no display online")
+        self._messages_changed()
+        return {"id": m["id"], "displays": [s.id for s in targets], "message": m}
+
+    def _withdrawn(self, gone: list[dict]) -> None:
+        """Take messages off displays: close their popups, redraw lists."""
+        if not gone:
+            return
+        touched = set()
+        for m in gone:
+            for s in self._msg_sessions(m):
+                if s.proto >= 4:
+                    s.send({"t": "unpop", "id": m["id"]})
+                    touched.add(s.id)
+        for display_id in touched:
+            s = self.sessions.get(display_id)
+            if s:
+                s.send(self.msgs_msg(display_id))
+
+    def ack_message(self, mid: str, by: str) -> list[dict]:
+        """Acknowledge one message, or "all": everywhere at once. Returns the
+        messages acknowledged now. Raises ConfigError for an unknown id."""
+        if mid == "all":
+            todo = self.messages.unacked()
+        else:
+            m = self.messages.get(mid)
+            if not m:
+                raise ConfigError(f"no message {mid!r}")
+            todo = [] if m["acked"] else [m]
+        done = [self.messages.ack(m["id"], by) for m in todo]
+        if not done:
+            return []
+        self._withdrawn(done)
+        for m in done:
+            log.info("message %s acknowledged by %s", m["id"], by)
+            if self.mqtt:
+                self.mqtt.publish_ack(m)
+            asyncio.ensure_future(self._fire("had_message_ack", {
+                "id": m["id"], "title": m["title"], "text": m["text"], "severity": m["severity"], "by": by}))
+        self._messages_changed()
+        return done
+
+    def clear_messages(self, which: str = "acked") -> list[dict]:
+        """Remove a message by id, or "acked", or "all"."""
+        if which in ("all", "acked"):
+            gone = self.messages.clear(acked_only=which == "acked")
+        else:
+            m = self.messages.remove(which)
+            if not m:
+                raise ConfigError(f"no message {which!r}")
+            gone = [m]
+        self._withdrawn(gone)
+        if gone:
+            self._messages_changed()
+        return gone
+
+    async def _fire(self, event: str, data: dict) -> None:
+        try:
+            await self.backend.fire_event(event, data)
+        except Exception as err:
+            log.warning("could not fire %s: %s", event, err)
+
+    async def expire_forever(self) -> None:
+        while True:
+            await asyncio.sleep(EXPIRE_TICK)
+            gone = self.messages.expire()
+            if gone:
+                self._withdrawn(gone)
+                self._messages_changed()
+
+    async def api_messages(self, request: web.Request) -> web.Response:
+        return web.json_response({"messages": self.messages.all(), "defaults": self.messages.defaults,
+                                  "severities": list(M.SEVERITIES), "sounds": list(M.SOUNDS),
+                                  "mqtt": self.mqtt.status if self.mqtt else "off"})
+
+    async def _json(self, request: web.Request):
+        try:
+            return await request.json()
+        except ValueError:
+            raise ConfigError("send JSON") from None
+
+    async def api_message_post(self, request: web.Request) -> web.Response:
+        try:
+            data = await self._json(request)
+            r = await self.post_message(data if isinstance(data, dict) else {}, source="admin page")
+        except ConfigError as err:
+            return web.json_response({"error": str(err)}, status=400)
+        return web.json_response({"id": r["id"], "displays": r["displays"]})
+
+    async def api_message_ack(self, request: web.Request) -> web.Response:
+        try:
+            done = self.ack_message(request.match_info["mid"], by="admin page")
+        except ConfigError as err:
+            return web.json_response({"error": str(err)}, status=404)
+        return web.json_response({"acked": [m["id"] for m in done]})
+
+    async def api_message_delete(self, request: web.Request) -> web.Response:
+        try:
+            gone = self.clear_messages(request.match_info.get("mid") or request.query.get("which", "all"))
+        except ConfigError as err:
+            return web.json_response({"error": str(err)}, status=404)
+        return web.json_response({"removed": [m["id"] for m in gone]})
+
+    async def api_message_defaults(self, request: web.Request) -> web.Response:
+        try:
+            d = self.messages.set_defaults(await self._json(request))
+        except ConfigError as err:
+            return web.json_response({"error": str(err)}, status=400)
+        self._messages_changed()
+        return web.json_response(d)
 
     # ------------------------------------------------------------ the radio
 
@@ -743,15 +965,16 @@ class Hub:
 
     # ------------------------------------------------------------ firmware updates
 
-    def update_offer(self, display_id: str) -> F.Image | None:
+    def update_offer(self, display_id: str, force: bool = False) -> F.Image | None:
         info = self.registry.displays().get(display_id, {}).get("info", {})
         s = self.sessions.get(display_id)
-        return self.firmware.offer(s.hello if s else info) if self.firmware else None
+        return self.firmware.offer(s.hello if s else info, force) if self.firmware else None
 
-    def start_update(self, display_id: str) -> F.Image | None:
-        """Tell a connected display to install the image offered to it."""
+    def start_update(self, display_id: str, force: bool = False) -> F.Image | None:
+        """Tell a connected display to install the image offered to it (with
+        force, the hub's image for its board even if not newer)."""
         s = self.sessions.get(display_id)
-        img = self.update_offer(display_id)
+        img = self.update_offer(display_id, force)
         if not s or not img:
             return None
         if s.ota and s.ota.get("st") == "dl" and time.time() - s.ota.get("at", 0) < 60:
@@ -794,9 +1017,11 @@ class Hub:
         display_id = request.match_info["display_id"]
         if display_id not in self.sessions:
             return web.json_response({"error": "that display is not connected"}, status=409)
-        img = self.start_update(display_id)
+        force = request.query.get("force") in ("1", "true", "yes")
+        img = self.start_update(display_id, force)
         if not img:
-            return web.json_response({"error": "no newer firmware for that display"}, status=409)
+            return web.json_response({"error": "no firmware for that display" if force
+                                      else "no newer firmware for that display"}, status=409)
         return web.json_response({"ok": True, "version": img.version})
 
     # ------------------------------------------------------------ admin
@@ -1024,6 +1249,12 @@ def make_app(hub: Hub) -> web.Application:
         web.post("/api/firmware", hub.api_firmware_post),
         web.get("/fw/{name}", hub.firmware_get),
         web.post("/api/alert", hub.api_alert),
+        web.get("/api/messages", hub.api_messages),
+        web.post("/api/messages", hub.api_message_post),
+        web.delete("/api/messages", hub.api_message_delete),
+        web.put("/api/messages/defaults", hub.api_message_defaults),
+        web.post("/api/messages/{mid}/ack", hub.api_message_ack),
+        web.delete("/api/messages/{mid}", hub.api_message_delete),
         web.get("/audio/{name}", hub.audio_get),
         web.get("/stream/{name}", hub.stream_get),
         web.post("/api/play", hub.api_play),
@@ -1044,10 +1275,16 @@ def make_app(hub: Hub) -> web.Application:
     async def lifecycle(app):
         await hub.backend.start()
         refresher = asyncio.create_task(hub.refresh_forever())
+        expirer = asyncio.create_task(hub.expire_forever())
+        if hub.mqtt:
+            hub.mqtt.start()
         if hub.firmware and hub.fetch_firmware:
             asyncio.create_task(fetch_release(hub))
         yield
         refresher.cancel()
+        expirer.cancel()
+        if hub.mqtt:
+            await hub.mqtt.stop()
         await hub.backend.stop()
         for s in list(hub.sessions.values()):
             s.close()

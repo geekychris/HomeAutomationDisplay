@@ -91,6 +91,7 @@ h2.next { margin-top: 20px; }
 .chip.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .opts-row { display: flex; gap: 6px 12px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
 .opts-row label { display: flex; gap: 4px; align-items: center; }
+.msg { border-left: 4px solid var(--line); padding: 4px 8px; margin: 4px 0; background: var(--chip); border-radius: 4px; font-size: 13px; }
 .linkish { background: none; border: 0; padding: 0; color: var(--accent); font-size: 12px; }
 #addto { margin: 8px 0 4px; padding: 6px 8px; background: var(--chip); border-radius: 6px; font-size: 12px; }
 #addto select { font-size: 12px; padding: 1px 4px; }
@@ -134,6 +135,8 @@ footer { padding: 4px 20px 20px; font-size: 12px; color: var(--muted); text-alig
     <button id="newscene" style="margin-top:6px">+ New scene</button>
     <h2 class="next">Audio</h2>
     <div id="audio"></div>
+    <h2 class="next">Messages</h2>
+    <div id="messages"></div>
   </section>
 
   <section class="panel" id="editor"><div class="empty">Pick a display on the left.</div></section>
@@ -165,7 +168,7 @@ footer { padding: 4px 20px 20px; font-size: 12px; color: var(--muted); text-alig
 <footer>&copy; 2026 Chris Collins &middot; <a href="https://github.com/geekychris/HomeAutomationDisplay/blob/master/LICENSE" target="_blank" rel="noopener">MIT License</a></footer>
 
 <script>
-const KIND_ICON = { light: "💡", switch: "⏻", sensor: "📈", climate: "🌡", button: "▶", weather: "⛅", media: "🎵", calc: "🧮", speaker: "🔊", clock: "⏰" };
+const KIND_ICON = { light: "💡", switch: "⏻", sensor: "📈", climate: "🌡", button: "▶", weather: "⛅", media: "🎵", calc: "🧮", speaker: "🔊", clock: "⏰", messages: "💬" };
 const DOMAIN_ICON = { fan: "🌀", cover: "🪟", lock: "🔒", automation: "⚙", person: "🧍", weather: "⛅", scene: "🎬", script: "📜" };
 const iconOf = e => DOMAIN_ICON[e?.domain] || KIND_ICON[e?.kind] || "?";
 // Relative to the page, so the hub works behind Home Assistant's ingress (/api/hassio_ingress/<token>/).
@@ -493,6 +496,103 @@ function renderAudio() {
       speakers.length ? h("span", { class: "small muted" }, "▶ plays on ", tryOn, " ",
         h("button", { class: "linkish", onclick: () => api("POST", "/api/stop", { display: tryOn.value }) }, "stop")) : null),
     h("p", { class: "small muted" }, "Automations: fire had_alert (message, sound, volume, display), had_play (station or url), had_stop or had_timer (minutes, name)."));
+}
+
+// ------------------------------------------------------------ messages (the whole hub)
+const SV_COLOUR = { info: "#4a90e2", notice: "#2bb3a3", warning: "#f5a623", critical: "#e5484d" };
+let msgs = { messages: [], defaults: {}, severities: [], sounds: [], mqtt: "" };
+let msgForm = { title: "", text: "", severity: "notice", display: "all", opts: null };
+let defaultsDraft = null;
+async function loadMessages() {
+  try { msgs = await api("GET", "/api/messages"); } catch { return; }
+  renderMessages();
+}
+function whenText(ts) {
+  const d = new Date(ts * 1000), now = new Date();
+  return d.toDateString() === now.toDateString() ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+}
+function renderMessages() {
+  const box = $("#messages");
+  if (!box || !msgs.severities.length) return;
+  const f = msgForm;
+  f.opts ||= { ...msgs.defaults[f.severity] };
+  const o = f.opts;
+  const chk = (k, label, title) => h("label", { title }, h("input", { type: "checkbox", checked: o[k] || undefined,
+    onchange: e => { o[k] = e.target.checked; } }), " " + label);
+  const send = async () => {
+    try {
+      const body = { title: f.title, text: f.text, severity: f.severity, displays: f.display, ...o };
+      const r = await api("POST", "/api/messages", body);
+      say(r.displays.length ? `Sent to ${r.displays.length} display(s).` : "Kept; no display it is for is online now.");
+      f.title = f.text = "";
+      renderMessages();
+    } catch (err) { say(err.message, true); }
+  };
+  const act = (method, url) => async () => { try { await api(method, url); } catch (err) { say(err.message, true); } };
+  const list = msgs.messages;
+  const waiting = list.filter(m => m.ack && !m.acked).length;
+  const dd = defaultsDraft || Object.fromEntries(Object.entries(msgs.defaults).map(([k, v]) => [k, { ...v }]));
+  const ddChanged = () => { defaultsDraft = dd; saveDefaults.disabled = false; };
+  const saveDefaults = h("button", { disabled: !defaultsDraft, onclick: async () => {
+    try { await api("PUT", "/api/messages/defaults", dd); defaultsDraft = null; msgForm.opts = null; say("Message defaults saved."); loadMessages(); }
+    catch (err) { say(err.message, true); }
+  } }, "Save defaults");
+  box.replaceChildren(
+    h("p", { class: "small muted" }, "A list on Messages tiles, and popups. Severity sets the defaults below; change them for one message here."),
+    h("input", { placeholder: "Title (optional)", value: f.title, style: "width:100%;box-sizing:border-box;margin-bottom:4px",
+      oninput: e => { f.title = e.target.value; } }),
+    h("textarea", { rows: 2, placeholder: "Message, e.g. The garage door is open", style: "width:100%;box-sizing:border-box",
+      oninput: e => { f.text = e.target.value; } }, f.text),
+    h("div", { class: "opts-row" },
+      h("select", { onchange: e => { f.severity = e.target.value; f.opts = null; renderMessages(); } },
+        ...msgs.severities.map(s => h("option", { value: s, selected: s === f.severity || undefined }, s))),
+      h("select", { onchange: e => { f.display = e.target.value; } }, h("option", { value: "all" }, "Every display"),
+        ...displays.map(d => h("option", { value: d.id, selected: d.id === f.display || undefined }, d.name || d.info?.name || d.id))),
+      h("button", { onclick: send }, "Send")),
+    h("div", { class: "opts-row" },
+      chk("popup", "Pop up"),
+      h("label", { title: "0: until acknowledged or dismissed" }, "for ", h("input", { type: "number", min: 0, max: 3600, value: o.seconds,
+        style: "width:60px", oninput: e => { o.seconds = Number(e.target.value); } }), " s"),
+      chk("ack", "Needs acknowledging"),
+      chk("list", "In the list"),
+      h("select", { title: "Sound", onchange: e => { o.sound = e.target.value; } },
+        ...msgs.sounds.map(s => h("option", { value: s, selected: s === o.sound || undefined }, s === "none" ? "no sound" : s)))),
+    h("div", { class: "row", style: "justify-content:space-between;margin:12px 0 4px" },
+      h("span", { class: "small" }, list.length ? `${list.length} message(s)` + (waiting ? `, ${waiting} to acknowledge` : "") : "No messages"),
+      list.length ? h("span", { class: "row" },
+        waiting ? h("button", { class: "linkish", onclick: act("POST", "/api/messages/all/ack") }, "Acknowledge all") : null,
+        h("button", { class: "linkish", onclick: act("DELETE", "/api/messages?which=acked") }, "Clear acknowledged"),
+        h("button", { class: "linkish", onclick: () => { if (confirm("Remove every message?")) act("DELETE", "/api/messages?which=all")(); } }, "Clear all")) : null),
+    h("div", { style: "max-height:320px;overflow:auto" }, ...list.map(m => h("div", { class: "msg", style: `border-left-color:${SV_COLOUR[m.severity]}` },
+      h("div", { class: "row", style: "justify-content:space-between" },
+        h("span", { class: "small", style: `color:${SV_COLOUR[m.severity]}` },
+          `${m.severity} · ${whenText(m.ts)} · ${m.source}` + (m.displays ? ` · to ${m.displays.join(", ")}` : "")
+          + (m.popup ? " · popup" : "") + (m.list ? "" : " · not listed")),
+        h("span", { class: "row", style: "gap:4px" },
+          m.ack && !m.acked ? h("button", { class: "linkish", onclick: act("POST", `/api/messages/${m.id}/ack`) }, "Acknowledge") : null,
+          h("button", { class: "icon", title: "Remove", onclick: act("DELETE", `/api/messages/${m.id}`) }, "✕"))),
+      m.title ? h("div", { style: "font-weight:600" }, m.title) : null,
+      m.text ? h("div", {}, m.text) : null,
+      m.acked ? h("div", { class: "small muted" }, `✓ acknowledged by ${m.acked_by} at ${whenText(m.acked)}`)
+        : m.ack ? h("div", { class: "small", style: "color:var(--warn)" }, "waiting to be acknowledged") : null))),
+    h("details", { class: "grp", open: defaultsDraft ? true : undefined, style: "margin-top:12px" },
+      h("summary", {}, h("span", { class: "caret" }, "▶"), h("span", { class: "gname" }, "Defaults by severity")),
+      h("table", { class: "small", style: "width:100%;border-collapse:collapse" },
+        h("tr", {}, ...["", "Pop up", "Seconds", "Ack", "List", "Sound"].map(t => h("th", { style: "text-align:left;font-weight:500" }, t))),
+        ...msgs.severities.map(sv => { const d = dd[sv]; return h("tr", {},
+          h("td", { style: `color:${SV_COLOUR[sv]}` }, sv),
+          ...["popup"].map(k => h("td", {}, h("input", { type: "checkbox", checked: d[k] || undefined, onchange: e => { d[k] = e.target.checked; ddChanged(); } }))),
+          h("td", {}, h("input", { type: "number", min: 0, max: 3600, value: d.seconds, style: "width:56px", oninput: e => { d.seconds = Number(e.target.value); ddChanged(); } })),
+          ...["ack", "list"].map(k => h("td", {}, h("input", { type: "checkbox", checked: d[k] || undefined, onchange: e => { d[k] = e.target.checked; ddChanged(); } }))),
+          h("td", {}, h("select", { onchange: e => { d.sound = e.target.value; ddChanged(); } },
+            ...msgs.sounds.map(s => h("option", { value: s, selected: s === d.sound || undefined }, s))))); })),
+      h("p", { class: "small muted" }, "Seconds 0 keeps a popup up until someone acknowledges or dismisses it. A critical popup repeats its sound until answered."),
+      h("div", { class: "row" }, saveDefaults)),
+    h("p", { class: "small muted" }, `MQTT: ${msgs.mqtt}. `,
+      "Publish to had/message (or had/message/<display>) as JSON or text like \"warning: Garage open\"; ",
+      "acknowledgements go to had/message/<id>/ack. In Home Assistant: notify.send_message to a Display Hub notify entity, ",
+      "or fire had_message (text, title, severity, displays, popup, seconds, ack, list, sound, id, expires); had_message_ack fires when one is acknowledged."));
 }
 
 async function identify() {
@@ -1061,6 +1161,8 @@ function connectLive() {
       else if (selScene && !sdirty) openScene(selScene);
       else if (!selScene && draft && !dirty) renderEditor();     // strip names and on/off
       renderSceneList();
+    } else if (m.t === "messages") {
+      loadMessages();
     } else if (m.t === "entity") {
       const isNew = !entities[m.entity.entity_id];
       entities[m.entity.entity_id] = m.entity;
@@ -1103,6 +1205,7 @@ async function loadEntities() {
   await loadEntities();
   connectLive();
   loadRadio();
+  loadMessages();
   // Home Assistant can come and go (restarts, updates): keep the banner true,
   // and reload the entity list when it comes back.
   setInterval(async () => {

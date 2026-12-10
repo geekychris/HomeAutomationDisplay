@@ -138,14 +138,15 @@ class Firmware:
                 return img.path
         return None
 
-    def offer(self, hello: dict) -> Image | None:
+    def offer(self, hello: dict, force: bool = False) -> Image | None:
         """The image to offer a display, or None: it must take updates, an
-        image for its board must be newer than what it runs, and it must not
-        be a version that already failed there (rolled back)."""
+        image for its board must be newer than what it runs (unless forced:
+        reinstalling, e.g. a rebuilt image of the same version), and it must
+        not be a version that already failed there (rolled back)."""
         if not hello.get("ota"):
             return None
         img = self.images.get(hello.get("board") or "")
-        if not img or not newer(img.version, hello.get("fw")):
+        if not img or not (force or newer(img.version, hello.get("fw"))):
             return None
         if hello.get("rb") == img.version:
             return None

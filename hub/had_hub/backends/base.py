@@ -60,7 +60,7 @@ class Backend:
 
     def subscribe_alerts(self, listener: Callable[[dict], None]) -> None:
         """Call `listener(data)` for each event the house sends displays
-        (Home Assistant: had_alert, had_play, had_stop; data["_event"] says
+        (Home Assistant: had_alert, had_message, had_play, had_stop, had_timer; data["_event"] says
         which). Backends without events ignore it."""
 
     async def tts_wav(self, message: str, engine: str | None = None) -> bytes | None:
@@ -71,6 +71,10 @@ class Backend:
     def time_zone(self) -> str | None:
         """The house's time zone (IANA name, "Europe/London"), or None."""
         return None
+
+    async def fire_event(self, event: str, data: dict) -> None:
+        """Tell the house something happened (Home Assistant: an event that
+        automations can trigger on, e.g. had_message_ack)."""
 
     # For subclasses: record a state and tell listeners if it changed.
     def _set(self, entity_id: str, state: str, attributes: dict) -> None:
