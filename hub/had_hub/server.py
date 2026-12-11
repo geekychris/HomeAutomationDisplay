@@ -34,7 +34,7 @@ from .registry import ConfigError, Registry
 
 log = logging.getLogger(__name__)
 
-PROTO = 6
+PROTO = 7
 # Alerts (docs/alerts.md): the display's built-in sounds, and limits.
 SOUNDS = ("chime", "doorbell", "alarm", "timer", "none")
 MAX_ALERT_TITLE = 31
@@ -255,6 +255,10 @@ class Hub:
         tz = posix_tz(self.backend.time_zone())
         if tz:
             msg["tz"] = tz
+        if proto >= 7:
+            # The ready-made signs, for the Signs tile's panel.
+            msg["sp"] = [{"k": p["key"], "n": p["label"], "bg": int(M.STYLES[p["style"]]["bg"][1:], 16),
+                          "ac": int(M.STYLES[p["style"]]["accent"][1:], 16)} for p in self.messages.presets]
         if speaker and self.radio:
             msg["radio"] = [{"n": E.clip(r.get("name") or f"Station {i + 1}", 23), "p": f"/stream/{i}.wav"}
                             for i, r in enumerate(self.radio)]
@@ -548,20 +552,29 @@ class Hub:
                 if msg and self._is_for(s.id, msg["displays"]):
                     self.clear_messages(mid)
         elif t == "sign":
-            # A quick start from a display's Signs panel: on every display.
-            style = str(m.get("style") or "")
+            # From a display's Signs panel: a ready-made sign (or, from 0.10.1
+            # firmware, a style), on every display.
+            style, key = str(m.get("style") or ""), str(m.get("preset") or "")
             try:
                 minutes = int(m.get("minutes") or 0)
             except (TypeError, ValueError):
-                minutes = 0
-            if style not in M.STYLES or not 0 <= minutes <= 24 * 60:
+                minutes = -1
+            known = self.messages.preset(key) if key else style in M.STYLES
+            if not known or not 0 <= minutes <= 24 * 60:
                 s.send({"t": "error", "msg": "not a sign this hub knows"})
                 return
-            data = {"type": "sign", "id": f"quick-{style}", "style": style,
-                    "text": "until {until}" if minutes else "", "source": self.display_names().get(s.id, s.id)}
+            who = self.display_names().get(s.id, s.id)
+            if key:
+                data = {"preset": key, "source": who}
+            else:
+                data = {"type": "sign", "id": f"quick-{style}", "style": style,
+                        "text": "until {until}", "source": who}
             if minutes:
                 data["minutes"] = minutes
-            await self.post_message(data, source=data["source"])
+            try:
+                await self.post_message(data, source=who)
+            except ConfigError as err:
+                s.send({"t": "error", "msg": E.clip(str(err), 80)})
         elif t == "say":
             # The speaker panel's test: speak it back on that display.
             text = E.clip(str(m.get("msg") or ""), MAX_ALERT_TEXT)
@@ -808,7 +821,18 @@ class Hub:
         now = time.time()
         return web.json_response({"signs": [m for m in self.messages.all() if m.get("type") == "sign"],
                                   "active": [m["id"] for m in self.messages.all() if M.active_sign(m, now)],
-                                  "styles": M.STYLES, "colours": M.COLOURS})
+                                  "styles": M.STYLES, "colours": M.COLOURS, "presets": self.messages.presets})
+
+    async def api_sign_presets(self, request: web.Request) -> web.Response:
+        try:
+            body = await self._json(request)
+            presets = self.messages.set_presets(M.PRESETS if body == "defaults" else body)
+        except ConfigError as err:
+            return web.json_response({"error": str(err)}, status=400)
+        for display_id in list(self.sessions):         # the Signs tiles' panels
+            self.push_layout(display_id)
+        self._messages_changed()
+        return web.json_response({"presets": presets})
 
     # ------------------------------------------------------------ messages
 
@@ -1476,6 +1500,7 @@ def make_app(hub: Hub) -> web.Application:
         web.post("/api/alert", hub.api_alert),
         web.get("/api/messages", hub.api_messages),
         web.get("/api/signs", hub.api_signs),
+        web.put("/api/signs/presets", hub.api_sign_presets),
         web.get("/api/calendars", hub.api_calendars),
         web.put("/api/calendars/rules", hub.api_calendar_rules),
         web.get("/api/calendars/{entity_id}/events", hub.api_calendar_events),

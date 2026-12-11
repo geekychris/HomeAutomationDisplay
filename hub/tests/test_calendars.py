@@ -157,6 +157,37 @@ class HubTests(unittest.IsolatedAsyncioTestCase):
         await ws.send_json({"t": "sign", "style": "disco", "minutes": 5})
         self.assertIn("not a sign", (await self.until(ws, "error"))["msg"])
 
+    async def test_ready_made_signs(self):
+        await self.client.put("/api/displays/p4-a", json={"name": "Office", "pages": [
+            {"name": "x", "tiles": [{"entity": "tool.signs"}]}]})
+        ws = await self.connect("p4-a", proto=7)
+        lay = await self.until(ws, "layout")
+        keys = [p["k"] for p in lay["sp"]]
+        self.assertIn("call", keys)
+        self.assertIn("grumpy", keys)
+        await self.until(ws, "signs")
+        await ws.send_json({"t": "sign", "preset": "call", "minutes": 30})
+        sign = (await self.until(ws, "signs"))["l"][0]
+        self.assertEqual((sign["id"], sign["ttl"]), ("sign-call", "ON A CALL"))
+        self.assertTrue(sign["ln"][1]["t"].startswith("until "))
+        # Until ended: the "until {until}" line is left out.
+        await ws.send_json({"t": "sign", "preset": "dnd", "minutes": 0})
+        sign = (await self.until(ws, "signs"))["l"][-1]
+        self.assertEqual((sign["ttl"], sign["ln"]), ("DO NOT DISTURB", []))
+        # From Home Assistant: the preset by name.
+        r = await self.client.post("/api/messages", json={"preset": "grumpy", "minutes": 10})
+        self.assertEqual((await r.json())["id"], "sign-grumpy")
+        r = await self.client.post("/api/messages", json={"preset": "nope"})
+        self.assertEqual(r.status, 400)
+        # Edited on the admin page: displays get the new list.
+        r = await self.client.put("/api/signs/presets", json=[
+            {"key": "nap", "label": "Nap time", "style": "quiet", "title": "SHH", "text": "Nap until {until}"}])
+        self.assertEqual(r.status, 200)
+        lay = await self.until(ws, "layout")
+        self.assertEqual(lay["sp"][0]["n"], "Nap time")
+        r = await self.client.put("/api/signs/presets", json=[{"key": "a b", "style": "quiet"}])
+        self.assertEqual(r.status, 400)
+
     async def test_rule_shows_a_sign_while_an_event_is_on(self):
         now = time.time()
         self.hub.pushed_calendar("studio", [{"start": now - 60, "end": now + 1800, "summary": "Recording: podcast"},

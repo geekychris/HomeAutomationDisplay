@@ -218,6 +218,16 @@ int  hub_signs(hub_sign_t *out, int max);
 // Ask the hub to put up a sign on every display (protocol 6): a style it
 // knows ("on_air", "quiet", ...), for `minutes` (0: until ended).
 bool hub_sign_start(const char *style, int minutes);
+// The hub's ready-made signs (protocol 7, from the layout): key, label and
+// colours, for the Signs panel; and putting one up on every display.
+#define HUB_MAX_PRESETS 12
+typedef struct {
+    char     k[16];
+    char     n[24];
+    uint32_t bg, ac;
+} hub_preset_t;
+int  hub_sign_presets(hub_preset_t *out, int max);
+bool hub_sign_preset_start(const char *key, int minutes);
 uint32_t hub_signs_seq(void);
 
 // The speaker, on boards with one (board_has_audio()).

@@ -103,7 +103,7 @@ static char s_status[40] = "No sign";
 static uint32_t s_status_colour;
 static bool s_dirty;                    // shown or hidden changed: pick again, redraw the panel
 // The Signs panel (a Signs tile opens it).
-static lv_obj_t *s_panel, *s_plist;
+static lv_obj_t *s_panel, *s_plist, *s_prow;
 // End asks first: armed by the first tap, for a few seconds.
 static int64_t s_end_armed_us;
 static char s_end_armed_id[24];
@@ -269,7 +269,7 @@ static void free_id_cb(lv_event_t *e) { lv_free(lv_event_get_user_data(e)); }
 static void on_panel_close(lv_event_t *e)
 {
     if (s_panel) lv_obj_delete_async(s_panel);
-    s_panel = s_plist = NULL;
+    s_panel = s_plist = s_prow = NULL;
 }
 
 static void on_show_id(lv_event_t *e)
@@ -291,6 +291,63 @@ static const preset_t PRESETS[] = {
     { "On air · 30 min", "on_air", 30 }, { "On air · 1 h", "on_air", 60 }, { "On air · until ended", "on_air", 0 },
     { "Quiet · 30 min", "quiet", 30 }, { "Quiet · 1 h", "quiet", 60 },
 };
+
+// The hub's ready-made signs (protocol 7): pick one, then how long.
+static hub_preset_t s_presets[HUB_MAX_PRESETS];
+static int s_npresets, s_pick = -1;
+static const struct { const char *label; int minutes; } DURATIONS[] = {
+    { "15 min", 15 }, { "30 min", 30 }, { "1 h", 60 }, { "2 h", 120 }, { "Until ended", 0 },
+};
+
+static void presets_draw(void);
+
+static void on_pick(lv_event_t *e)
+{
+    const int i = (int)(intptr_t)lv_event_get_user_data(e);
+    s_pick = s_pick == i ? -1 : i;
+    presets_draw();
+}
+
+static void on_duration(lv_event_t *e)
+{
+    const int d = (int)(intptr_t)lv_event_get_user_data(e);
+    if (s_pick < 0 || s_pick >= s_npresets) return;
+    if (hub_sign_preset_start(s_presets[s_pick].k, DURATIONS[d].minutes)) {
+        s_pick = -1;
+        on_panel_close(e);
+    }
+}
+
+static void presets_draw(void)
+{
+    if (!s_prow) return;
+    lv_obj_clean(s_prow);
+    for (int i = 0; i < s_npresets; i++) {
+        lv_obj_t *b = small_button(s_prow, s_presets[i].n, s_presets[i].bg, 0xffffff, on_pick, (void *)(intptr_t)i);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(b, lv_color_hex(s_presets[i].ac), 0);
+        lv_obj_set_style_border_width(b, i == s_pick ? PX(3) : PX(1), 0);
+        lv_obj_set_style_pad_ver(b, PX(9), 0);
+    }
+    if (s_pick < 0 || s_pick >= s_npresets) return;
+    // How long: a row of its own under the signs.
+    lv_obj_t *row = lv_obj_create(s_prow);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_gap(row, PX(6), 0);
+    lv_obj_set_style_pad_top(row, PX(4), 0);
+    lv_obj_t *l = lv_label_create(row);
+    lv_label_set_text_fmt(l, "%s for", s_presets[s_pick].n);
+    lv_obj_set_style_text_font(l, UI.body, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(s_presets[s_pick].ac), 0);
+    for (size_t d = 0; d < sizeof(DURATIONS) / sizeof(DURATIONS[0]); d++) {
+        lv_obj_t *b = small_button(row, DURATIONS[d].label, 0x3a4048, 0xffffff, on_duration, (void *)(intptr_t)d);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+        lv_obj_set_style_pad_ver(b, PX(9), 0);
+    }
+}
 
 static void on_preset(lv_event_t *e)
 {
@@ -365,6 +422,7 @@ void signs_open(void)
     lv_obj_set_style_pad_row(s_panel, PX(8), 0);
     lv_obj_set_flex_flow(s_panel, LV_FLEX_FLOW_COLUMN);
     lv_obj_add_flag(s_panel, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_scroll_dir(s_panel, LV_DIR_VER);         // many signs: it scrolls
     lv_obj_set_style_text_color(s_panel, lv_color_white(), 0);
 
     lv_obj_t *top = lv_obj_create(s_panel);
@@ -393,9 +451,17 @@ void signs_open(void)
     lv_obj_set_size(pr, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(pr, LV_FLEX_FLOW_ROW_WRAP);
     lv_obj_set_style_pad_gap(pr, PX(6), 0);
-    for (size_t i = 0; i < sizeof(PRESETS) / sizeof(PRESETS[0]); i++)
-        small_button(pr, PRESETS[i].label, !strcmp(PRESETS[i].style, "on_air") ? 0x7a0b0b : 0x1a237e, 0xffffff,
-                     on_preset, (void *)&PRESETS[i]);
+    s_npresets = hub_sign_presets(s_presets, HUB_MAX_PRESETS);
+    s_pick = -1;
+    if (s_npresets) {
+        s_prow = pr;                    // the hub's ready-made signs
+        presets_draw();
+    } else {
+        s_prow = NULL;                  // an older hub: the built-in quick starts
+        for (size_t i = 0; i < sizeof(PRESETS) / sizeof(PRESETS[0]); i++)
+            small_button(pr, PRESETS[i].label, !strcmp(PRESETS[i].style, "on_air") ? 0x7a0b0b : 0x1a237e, 0xffffff,
+                         on_preset, (void *)&PRESETS[i]);
+    }
     panel_list();
 }
 
