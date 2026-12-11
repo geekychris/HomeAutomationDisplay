@@ -115,6 +115,15 @@ class RadioTests(AlertTests):
                 self.assertEqual(kinds, ["light"])
                 self.assertNotIn("radio", m)
 
+    async def test_sixteen_stations(self):
+        stations = [{"name": f"S{i}", "url": f"https://example.com/{i}.mp3"} for i in range(20)]
+        r = await self.client.put("/api/radio", json={"stations": stations})
+        self.assertEqual(len((await r.json())["stations"]), 16)
+        big = await self.connect("p4-big", 1)
+        await self.client.put("/api/displays/p4-big", json={"name": "x", "pages": [{"name": "A", "tiles": ["tool.speaker"]}]})
+        lay = await self.until(big, "layout")
+        self.assertEqual(lay["radio"][15], {"n": "S15", "p": "/stream/15.wav"})
+
     async def test_play_and_stop(self):
         big = await self.connect("p4-big", 1)
         await self.connect("cyd-small", 0)

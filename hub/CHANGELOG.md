@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.1
+
+- Up to 16 radio stations (was 8). Displays with older firmware show
+  the first 8.
+
 ## 0.11.0
 
 - **Ready-made signs:** on air, on a call, trying to focus, grumpy (do not

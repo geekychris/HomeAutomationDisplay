@@ -231,7 +231,7 @@ bool hub_sign_preset_start(const char *key, int minutes);
 uint32_t hub_signs_seq(void);
 
 // The speaker, on boards with one (board_has_audio()).
-#define HUB_MAX_RADIO 8
+#define HUB_MAX_RADIO 16
 int  hub_speaker_volume(void);                      // 0-100, the display's own (NVS)
 void hub_speaker_set_volume(int v, bool save);
 void hub_speaker_test(const char *snd);             // "chime", "doorbell", "alarm", "timer"
