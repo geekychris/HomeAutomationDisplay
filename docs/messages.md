@@ -70,6 +70,10 @@ the newest waiting popups again (up to 3) when it reconnects.
 
 ## Sending a message
 
+[sending.md](sending.md) has every way to send, with examples, how to
+address one, several or all displays, the `scripts/had-send.py` command
+line and ready-to-paste Home Assistant scripts.
+
 All of these take the same fields:
 
 | Field | |

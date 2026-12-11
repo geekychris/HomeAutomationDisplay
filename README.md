@@ -97,6 +97,7 @@ make hub        # mock house: http://localhost:8390/, virtual display: http://lo
 | [docs/architecture.md](docs/architecture.md) | How the pieces fit, with diagrams: startup, taps, layouts, reconnects, firmware internals, security |
 | [docs/extending.md](docs/extending.md) | Adding entity types, tile kinds and backends; porting to other boards; releasing |
 | [docs/alerts.md](docs/alerts.md) | Alerts and speech, the radio, timers and alarms, screen brightness, and the events automations use |
+| [docs/sending.md](docs/sending.md) | Sending messages and signs to every display, one or several: `scripts/had-send.py`, Home Assistant scripts and events, notify, MQTT |
 | [docs/calendars.md](docs/calendars.md) | Calendar tiles, calendars pushed from outside Home Assistant, and signs that follow a calendar |
 | [docs/messages.md](docs/messages.md) | Messages: the list tile, popups, severities, acknowledging; sending from Home Assistant (notify, events), MQTT and the admin page |
 | [docs/ota.md](docs/ota.md) | Firmware updates over WiFi, rollback, the watchdog and reading crash reports |

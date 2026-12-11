@@ -1,0 +1,164 @@
+# Home Assistant scripts for the displays: send a message, put up a sign,
+# take one down. Each shows up in Settings > Scripts with a form, and can be
+# run from a dashboard button, an automation or the Assist / voice.
+#
+# To add them: Settings > Automations & scenes > Scripts > (three dots) >
+# Edit in YAML is per script; or paste this whole file into scripts.yaml
+# (File editor / Studio Code Server add-ons) and reload scripts.
+#
+# Displays: names (any capitalisation) or ids, as many as you like; leave
+# empty for every display. See docs/sending.md.
+
+display_message:
+  alias: Send display message
+  description: A message on the displays, by severity (popup, list, sound).
+  icon: mdi:message-alert
+  mode: queued
+  fields:
+    text:
+      name: Message
+      required: true
+      selector:
+        text:
+          multiline: true
+    title:
+      name: Title
+      selector:
+        text:
+    severity:
+      name: Severity
+      description: info (list only), notice (15 s popup), warning (needs acknowledging), critical (alarm until answered)
+      default: notice
+      selector:
+        select:
+          options: [info, notice, warning, critical]
+    displays:
+      name: Displays
+      description: Names or ids; empty for every display
+      selector:
+        text:
+          multiple: true
+  sequence:
+    - event: had_message
+      event_data:
+        text: "{{ text }}"
+        title: "{{ title | default('', true) }}"
+        severity: "{{ severity | default('notice', true) }}"
+        displays: "{{ displays if displays else 'all' }}"
+
+display_sign:
+  alias: Show display sign
+  description: A ready-made sign (on air, on a call, ...) or your own, for a while or until taken down.
+  icon: mdi:sign-text
+  mode: queued
+  fields:
+    preset:
+      name: Sign
+      description: A ready-made sign, or "custom" to use the text below
+      default: onair
+      selector:
+        select:
+          options:
+            - { label: "On air", value: onair }
+            - { label: "On a call", value: call }
+            - { label: "Trying to focus", value: focus }
+            - { label: "Grumpy - do not enter", value: grumpy }
+            - { label: "Do not disturb", value: dnd }
+            - { label: "In a meeting", value: meeting }
+            - { label: "Quiet please", value: quiet }
+            - { label: "Back soon", value: away }
+            - { label: "Welcome", value: welcome }
+            - { label: "Custom (text below)", value: custom }
+    minutes:
+      name: For (minutes)
+      description: 0 keeps it up until taken down
+      default: 30
+      selector:
+        number:
+          min: 0
+          max: 720
+          step: 5
+          unit_of_measurement: min
+    text:
+      name: Custom text
+      description: Lines separated by | ; {until} becomes the end time
+      selector:
+        text:
+    title:
+      name: Custom title
+      selector:
+        text:
+    style:
+      name: Custom style
+      default: info
+      selector:
+        select:
+          options: [on_air, quiet, call, focus, grumpy, info, warning, success, dark]
+    banner:
+      name: Banner only
+      description: A strip at the top instead of full screen
+      default: false
+      selector:
+        boolean:
+    displays:
+      name: Displays
+      description: Names or ids; empty for every display
+      selector:
+        text:
+          multiple: true
+  variables:
+    until: >-
+      {{ (now() + timedelta(minutes=minutes | int(0))).strftime('%Y-%m-%dT%H:%M')
+         if minutes | int(0) > 0 else '' }}
+    where: "{{ displays if displays else 'all' }}"
+    layout: "{{ 'banner' if banner | default(false) else 'full' }}"
+  sequence:
+    - if:
+        - condition: template
+          value_template: "{{ preset | default('onair') != 'custom' }}"
+      then:
+        - event: had_message
+          event_data:
+            preset: "{{ preset | default('onair') }}"
+            until: "{{ until }}"
+            layout: "{{ layout }}"
+            displays: "{{ where }}"
+      else:
+        - event: had_message
+          event_data:
+            type: sign
+            id: sign-custom
+            style: "{{ style | default('info', true) }}"
+            title: "{{ title | default('', true) }}"
+            text: "{{ (text | default('', true)).split('|') | map('trim') | join('\n') }}"
+            until: "{{ until }}"
+            layout: "{{ layout }}"
+            displays: "{{ where }}"
+
+display_sign_clear:
+  alias: Take down display sign
+  description: Take a sign down on every display.
+  icon: mdi:sign-text-outline
+  mode: queued
+  fields:
+    sign:
+      name: Sign
+      default: onair
+      selector:
+        select:
+          options:
+            - { label: "On air", value: onair }
+            - { label: "On a call", value: call }
+            - { label: "Trying to focus", value: focus }
+            - { label: "Grumpy", value: grumpy }
+            - { label: "Do not disturb", value: dnd }
+            - { label: "In a meeting", value: meeting }
+            - { label: "Quiet please", value: quiet }
+            - { label: "Back soon", value: away }
+            - { label: "Welcome", value: welcome }
+            - { label: "Custom", value: custom }
+  sequence:
+    - event: had_message
+      event_data:
+        id: "sign-{{ sign | default('onair') }}"
+        clear: true
