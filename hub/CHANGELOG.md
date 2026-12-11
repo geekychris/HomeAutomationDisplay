@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.10.0
+
+- **Calendar tiles.**
+  - Any Home Assistant calendar (Google, CalDAV/iCloud, Office 365, Local
+    Calendar), or one pushed from outside: MQTT `had/calendar/<name>` or
+    `PUT /api/calendars/push/<name>`, which becomes `calendar.had_<name>`.
+  - **Sizes:** a normal tile shows now (with progress) and next; a wide tile
+    lists the day; a whole-page tile shows the list in bigger type. A tap
+    opens the list full screen.
+  - The event on now is highlighted and scrolled to.
+  - Several days, and up to 4 calendars on one tile in their own colours.
+- **Signs.** A big formatted notice ("QUIET · ON AIR"), full screen or as a
+  banner.
+  - They are a message `type: "sign"`, so the same routes reach them.
+  - **Styles:** on air (pulsing), quiet, info, warning, success, dark, or
+    your own colours.
+  - Up to 4 lines in five sizes, with `[red]coloured[/]` words.
+  - `from` / `until` / `minutes` show and hide a sign by itself.
+  - Tapping a full sign shrinks it to a banner; it grows back after a
+    minute.
+  - The admin page has a Signs section with a preview.
+- **Calendar rules:** a sign while a matching event is on (for example
+  "Recording" puts up ON AIR until it ends).
+- `{"id": …, "clear": true}` takes a message or sign down.
+
 ## 0.9.0
 
 - **Messages.** Each one has a severity: info, notice, warning or critical.

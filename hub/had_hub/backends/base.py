@@ -72,6 +72,11 @@ class Backend:
         """The house's time zone (IANA name, "Europe/London"), or None."""
         return None
 
+    async def calendar_events(self, entity_id: str, start: float, end: float) -> list[dict]:
+        """A calendar's events between two Unix times, as Home Assistant's
+        calendar.get_events returns them (start, end, summary, location)."""
+        return []
+
     async def fire_event(self, event: str, data: dict) -> None:
         """Tell the house something happened (Home Assistant: an event that
         automations can trigger on, e.g. had_message_ack)."""

@@ -33,6 +33,8 @@
 #include "speaker.h"
 #include "clock.h"
 #include "messages.h"
+#include "calendar.h"
+#include "signs.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -83,6 +85,12 @@ typedef struct {
     lv_timer_t *send_timer;
     lv_timer_t *flash_timer;        // button: the tap's flash
     uint8_t tool;                   // hub_tool_t: a button that opens a tool here
+    // Calendar: drawn in watch() outside the hub lock, when its events, the
+    // minute or the tile changed.
+    bool cal_dirty;
+    uint32_t cal_seq;
+    int cal_min;
+    uint8_t span, ndays;
 } ui_tile_t;
 
 static ui_tile_t s_ui[PER_PAGE];
@@ -97,6 +105,7 @@ static lv_style_t st_card, st_name, st_small, st_btn;
 static char s_title_txt[HUB_NAME_LEN];
 static int s_bar_h, s_gap, s_tile_w, s_tile_h;     // set in dashboard_build() for this screen
 static int s_grid_h;                // the grid's height, less the scene strip (build_strip)
+static int s_inset;                 // room kept under the top bar for a sign's banner
 // The sizes tiles are drawn at: the screen's, or on a wide screen a smaller
 // set for a page with more than 8 tiles' worth of cells (tile_scale()).
 static ui_t s_norm, s_dense;
@@ -301,6 +310,12 @@ static void on_tool(lv_event_t *e)
     else if (u->tool == HUB_TOOL_SPEAKER) speaker_open();
     else if (u->tool == HUB_TOOL_CLOCK) clock_open();
     else if (u->tool == HUB_TOOL_MSGS) messages_open();
+}
+
+static void on_calendar(lv_event_t *e)
+{
+    const ui_tile_t *u = lv_event_get_user_data(e);
+    calendar_open(u->entity, lv_label_get_text(u->name), u->ndays > 3 ? u->ndays : 3);
 }
 
 static void on_press(lv_event_t *e)
@@ -509,6 +524,7 @@ static void update(ui_tile_t *u, const hub_tile_t *t, const hub_extra_t *X)
     case HUB_GAUGE:   update_gauge(u, t, X); break;
     case HUB_WEATHER: update_weather(u, t, X); break;
     case HUB_MEDIA:   update_media(u, t, X); break;
+    case HUB_CALENDAR: u->cal_dirty = true; break;     // drawn in watch(), outside the hub lock
     case HUB_LIGHT:
     case HUB_SWITCH:
         lv_obj_set_style_bg_color(u->card, lv_color_hex(t->ok && t->on ? C_CARD_ON : C_CARD), 0);
@@ -598,14 +614,18 @@ static void build_tile(ui_tile_t *u, const hub_tile_t *t, const hub_extra_t *X)
     u->tool = t->tool;
     u->dimmable = t->dimmable;
     snprintf(u->entity, sizeof(u->entity), "%s", t->entity);
-    u->w = tile_width(t->span);
-    const int inner_w = u->w - 2 * PX(8), inner_h = s_tile_h - 2 * PX(8);
+    u->span = t->span;
+    u->ndays = t->days;
+    // A whole-page tile (a calendar) takes the grid's width and height.
+    const int tile_h = t->span >= 4 ? s_grid_h - 2 * s_gap : s_tile_h;
+    u->w = t->span >= 4 ? UI.w - 2 * s_gap : tile_width(t->span);
+    const int inner_w = u->w - 2 * PX(8), inner_h = tile_h - 2 * PX(8);
     u->card = lv_obj_create(s_grid);
     lv_obj_add_style(u->card, &st_card, 0);
     lv_obj_set_style_radius(u->card, PX(8), 0);         // the style's, or smaller on a dense page
     lv_obj_set_style_pad_all(u->card, PX(8), 0);
     lv_obj_set_style_text_font(u->card, UI.body, 0);    // the icons
-    lv_obj_set_size(u->card, u->w, s_tile_h);
+    lv_obj_set_size(u->card, u->w, tile_h);
     lv_obj_remove_flag(u->card, LV_OBJ_FLAG_SCROLLABLE);
     u->name = label(u->card, t->kind == HUB_LIGHT || t->kind == HUB_SWITCH || t->kind == HUB_BUTTON
                              ? &st_name : &st_small, NULL);
@@ -810,7 +830,10 @@ static void build_tile(ui_tile_t *u, const hub_tile_t *t, const hub_extra_t *X)
         u->val = label(u->card, NULL, UI.mid);
         lv_obj_align(u->val, LV_ALIGN_BOTTOM_LEFT, 0, -lv_font_get_line_height(UI.small));
         u->lvl = label(u->card, &st_small, NULL);
-        lv_obj_set_width(u->lvl, left);
+        // One line: LONG_DOT only cuts a label of fixed height; without it
+        // a long condition wraps and, anchored at the bottom, grows up over
+        // the temperature.
+        lv_obj_set_size(u->lvl, left, lv_font_get_line_height(UI.small));
         lv_label_set_long_mode(u->lvl, LV_LABEL_LONG_DOT);
         lv_obj_align(u->lvl, LV_ALIGN_BOTTOM_LEFT, 0, 0);
         if (t->span > 1) {
@@ -822,6 +845,20 @@ static void build_tile(ui_tile_t *u, const hub_tile_t *t, const hub_extra_t *X)
             lv_obj_set_flex_align(u->days, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
             lv_obj_remove_flag(u->days, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
         }
+        break;
+    }
+    case HUB_CALENDAR: {
+        // The name, and under it the events (calendar.c).
+        lv_obj_set_width(u->name, inner_w);
+        const int top = lv_font_get_line_height(UI.small) + PX(2);
+        u->val = lv_obj_create(u->card);
+        lv_obj_remove_style_all(u->val);
+        lv_obj_set_size(u->val, inner_w, inner_h - top);
+        lv_obj_align(u->val, LV_ALIGN_TOP_LEFT, 0, top);
+        lv_obj_remove_flag(u->val, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(u->val, LV_OBJ_FLAG_EVENT_BUBBLE);
+        lv_obj_add_event_cb(u->card, on_calendar, LV_EVENT_CLICKED, u);
+        u->cal_dirty = true;
         break;
     }
     case HUB_MEDIA: {
@@ -944,13 +981,32 @@ static void build_strip(const hub_layout_t *L)
     const int strip = s_nscenes ? s_strip_h : 0;
     if (s_nscenes) lv_obj_remove_flag(s_strip, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(s_strip, LV_OBJ_FLAG_HIDDEN);
-    const int grid_h = UI.h - s_bar_h - strip;
+    const int grid_h = UI.h - s_bar_h - strip - s_inset;
+    lv_obj_set_y(s_grid, s_bar_h + s_inset);
     lv_obj_set_height(s_grid, grid_h);
     s_grid_h = grid_h;
     // Two rows that fill the grid, but never taller than the 99 px design.
     const int fit = (grid_h - 3 * s_gap) / 2;
     s_tile_h = UI.cols >= 4 || fit < PX(99) ? fit : PX(99);
     lv_obj_align(s_toast, LV_ALIGN_BOTTOM_MID, 0, -PX(8) - strip);
+}
+
+// Call with the hub lock held.
+static void build_page(const hub_layout_t *L);
+
+// Room under the top bar for a sign's banner: the tiles move down and are
+// laid out again in what is left, so nothing is hidden (the page arrows
+// above all). Not with the hub lock held: this takes it.
+void dashboard_inset_top(int px)
+{
+    if (px == s_inset || !s_grid) return;
+    s_inset = px;
+    hub_lock();
+    const hub_layout_t *L = hub_layout();
+    build_strip(L);
+    if (s_page >= L->npages) s_page = 0;
+    build_page(L);
+    hub_unlock();
 }
 
 // Call with the hub lock held.
@@ -1093,6 +1149,24 @@ static void watch(lv_timer_t *timer)
 
     // Messages: popups, and the list if it is open.
     messages_tick();
+
+    // Calendar tiles: again when their events change, every minute (now
+    // moves on), and after the tile was rebuilt. Drawn at the page's scale.
+    const uint32_t cs = hub_cal_seq();
+    const int minute = (int)(time(NULL) / 60);
+    bool scaled = false;
+    for (int i = 0; i < s_nui; i++) {
+        ui_tile_t *u = &s_ui[i];
+        if (u->kind != HUB_CALENDAR || !(u->cal_dirty || u->cal_seq != cs || u->cal_min != minute)) continue;
+        if (!scaled && s_dense_on) { tile_scale(true); scaled = true; }
+        calendar_draw(u->val, u->entity, u->span, u->ndays, u->span >= 4);
+        u->cal_dirty = false;
+        u->cal_seq = cs;
+        u->cal_min = minute;
+    }
+    if (scaled) tile_scale(false);
+    calendar_tick();
+    signs_tick();
 
     // An alert: the overlay card, for as long as the hub says (or a tap).
     hub_alert_t al;
@@ -1305,3 +1379,5 @@ void dashboard_build(lv_obj_t *scr, void (*on_settings)(void))
     lv_timer_create(watch, 100, NULL);
     clock_init();                               // timers and alarms run whatever is on screen
 }
+
+int dashboard_bar_height(void) { return s_bar_h; }

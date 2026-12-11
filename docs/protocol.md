@@ -1,4 +1,4 @@
-# Display protocol (version 4)
+# Display protocol (version 5)
 
 How a display and the hub talk. The firmware (`components/hub/hub.c`), the
 virtual display (`hub/had_hub/static/virtual.html`) and the hub
@@ -24,6 +24,9 @@ Keys are short because the display parses them on a chip with ~50 KB free.
 {"t":"hello","id":"cyd-a1b2c3","name":"home-display-a1b2c3","fw":"0.7.0","proto":2,"w":320,"h":240,"board":"cyd28",
  "ota":1,"rst":"power","up":9}
 ```
+
+Since firmware 0.10.0 (protocol 5): the display takes `calendar` tiles (`w`
+4 is a whole page, `d` the days shown) and the `cal` and `signs` messages.
 
 Since firmware 0.9.0 (protocol 4): the display takes `messages` tiles and
 the `msgs`, `pop` and `unpop` messages below, and sends `ack`.
@@ -278,6 +281,27 @@ sends the newest popups still waiting to be acknowledged again.
 
 ```json
 {"t":"pop","id":"smoke","sv":3,"ttl":"Smoke alarm","msg":"Smoke in the hallway","ts":1796944800,"s":0,"ack":1,"snd":"alarm","vol":100}
+```
+
+**cal** (protocol 5): a calendar tile's events from today's midnight,
+oldest first: `s`/`e` start and end (Unix time), `t` title, `l` place, `c`
+which of the tile's calendars (`cn`, its names) for the colour, `a` 1 for
+all day. Sent when the display connects, every 5 minutes and when the
+calendar changes. At most 24.
+
+```json
+{"t":"cal","e":"calendar.family","cn":["Family","Work"],"l":[{"s":1796922000,"e":1796925600,"t":"Stand-up","l":"Kitchen","c":0,"a":0}]}
+```
+
+**signs** (protocol 5): the signs on now for this display, oldest first;
+it shows the last. Sent whenever that set changes (a sign starts, ends, is
+added or taken down). `lay` 1 is a banner; `bg`/`fg`/`ac` colours as
+numbers; `pl` 1 pulses; `end` (0: until cleared) lets the display take it
+down by its own clock; each line `t` (with `[#rrggbb]…[/]` colour marks),
+`z` size 0-4, `a` align 0-2, `c` colour (optional).
+
+```json
+{"t":"signs","l":[{"id":"onair","lay":0,"bg":8000267,"fg":16777215,"ac":16726832,"pl":1,"ttl":"ON AIR","end":1796950800,"snd":"","vol":100,"ln":[{"t":"Recording","z":3,"a":1}]}]}
 ```
 
 **unpop** (protocol 4): close that popup if it is showing; it was

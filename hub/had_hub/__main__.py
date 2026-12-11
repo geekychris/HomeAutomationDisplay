@@ -28,6 +28,7 @@ from . import __version__
 from .backends import HomeAssistantBackend, MockBackend
 from .feeds import Feeds, WithFeeds, parse_symbols
 from .firmware import Firmware
+from .calendars import Calendars
 from .messages import Messages
 from .mqtt import MqttBridge, parse_url
 from .registry import Registry
@@ -166,7 +167,8 @@ def main(argv: list[str] | None = None) -> None:
         bridge = MqttBridge(broker, supervisor_token=supervisor_token, version=__version__)
     hub = Hub(backend, Registry(config), admin_allowed=admin_allowed,
               firmware=firmware, auto_update=auto_update, fetch_firmware=fetch, radio=radio,
-              messages=Messages(Path(config).parent / "messages.json"), mqtt=bridge)
+              messages=Messages(Path(config).parent / "messages.json"), mqtt=bridge,
+              calendars=Calendars(Path(config).parent / "calendars.json"))
     app = make_app(hub)
 
     async def run() -> None:

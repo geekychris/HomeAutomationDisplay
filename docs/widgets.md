@@ -73,6 +73,12 @@ weather integration that offers a daily forecast works.
 next, and the volume. The play button shows pause while it plays. A player
 that cannot skip or set the volume answers with an error on screen.
 
+## Calendars
+
+A `calendar.*` entity is a calendar tile (firmware 0.10.0). It can be
+normal (now and next), wide (the day's list) or a whole page, and can show
+several days and several calendars. See [calendars.md](calendars.md).
+
 ## Tools: calculator, speaker, clock, messages
 
 Three tiles that open something on the display itself (firmware 0.8.0):

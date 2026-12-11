@@ -24,6 +24,7 @@ from aiohttp import WSMsgType, web
 
 from . import __version__
 from . import entities as E
+from . import calendars as C
 from . import firmware as F
 from . import messages as M
 from . import scenes as S
@@ -33,7 +34,7 @@ from .registry import ConfigError, Registry
 
 log = logging.getLogger(__name__)
 
-PROTO = 4
+PROTO = 5
 # Alerts (docs/alerts.md): the display's built-in sounds, and limits.
 SOUNDS = ("chime", "doorbell", "alarm", "timer", "none")
 MAX_ALERT_TITLE = 31
@@ -55,7 +56,11 @@ MAX_RADIO = 8
 MSGS_TO_DISPLAY = 20
 MSGS_MAX_BYTES = 7000           # the display reads messages of up to 8 KB
 REPOP = 3
-EXPIRE_TICK = 30
+EXPIRE_TICK = 10
+RULES_EVERY = 30
+CAL_TO_DISPLAY = 24
+CAL_EVERY = 300
+MAX_SIGNS = 4
 # Reasons a display gives for its last start that mean it crashed or hung.
 CRASHES = {"panic": "a crash", "task_wdt": "a hang (watchdog)", "int_wdt": "a hang (watchdog)",
            "wdt": "a hang (watchdog)", "brownout": "a power dip (brownout)"}
@@ -123,9 +128,17 @@ class Hub:
                  admin_allowed: Callable[[str | None], bool] | None = None,
                  firmware: F.Firmware | None = None, auto_update: bool = False,
                  fetch_firmware: bool = False, radio: list[dict] | None = None,
-                 messages: M.Messages | None = None, mqtt=None) -> None:
+                 messages: M.Messages | None = None, mqtt=None,
+                 calendars: C.Calendars | None = None) -> None:
         self.backend = backend
         self.messages = messages or M.Messages(None)
+        self.calendars = calendars or C.Calendars(None)
+        self.calendars.tz_name = backend.time_zone
+        self._signs_sent: dict[str, str] = {}      # display -> the signs message last sent
+        feeds = getattr(backend, "feeds", None)
+        if feeds is not None:                       # pushed calendars are entities too
+            for eid in self.calendars.pushed:
+                feeds.put_state(self.calendars.pushed_state(eid), notify=False)
         self.mqtt = mqtt
         if mqtt:
             mqtt.hub = self
@@ -328,6 +341,10 @@ class Hub:
                 make = lambda: self.hist_msg(eid, hours, s.points)
             elif kind == "weather":
                 key, every, make = ("fc", eid), FORECAST_EVERY, lambda: self.fc_msg(eid)
+            elif kind == "calendar":
+                if s.proto < 5:
+                    continue
+                key, every, make = ("cal", eid), CAL_EVERY, (lambda c=c: self.cal_msg(c))
             else:
                 continue
             if only_due and s.due.get(key, 0) > now:
@@ -348,6 +365,8 @@ class Hub:
 
     def _on_state(self, e: E.EntityState) -> None:
         self._screen_follow(e)
+        if e.entity_id.startswith("calendar.") and e.entity_id not in self.calendars.pushed:
+            self.refresh_calendar(e.entity_id)       # an event started or ended, or the calendar changed
         for s in list(self.sessions.values()):
             for c in self.registry.tiles(s.id):
                 if c["entity"] == e.entity_id:
@@ -444,6 +463,8 @@ class Hub:
                         display_id, hello["rb"], hello.get("fw"))
         self.push_layout(display_id)
         self.send_messages(session, popups=True)
+        self._signs_sent.pop(display_id, None)
+        self.push_signs()
         if self.mqtt:
             asyncio.ensure_future(self.mqtt.announce())
         if self.auto_update:
@@ -605,6 +626,175 @@ class Hub:
         except ConfigError as err:
             log.warning("%s event: %s", kind, err)
 
+    # ------------------------------------------------------------ calendars and signs
+
+    def _tz(self):
+        return self.calendars.tz
+
+    def _cal_entities(self, c: dict) -> list[str]:
+        return [c["entity"]] + [x for x in c.get("also", []) if x != c["entity"]]
+
+    async def cal_msg(self, c: dict) -> dict:
+        """A calendar tile's events: today (from midnight) and the days after,
+        newest last, at most CAL_TO_DISPLAY. c is the tile index of each
+        event's calendar in the tile (its colour on the display)."""
+        tz = self._tz()
+        now = time.time()
+        start = C.midnight(now, tz)
+        days = int(c.get("days") or 1)
+        end = start + days * 86400
+        evs = []
+        for i, eid in enumerate(self._cal_entities(c)):
+            for ev in await self.calendars.events(self.backend, eid, start, end):
+                evs.append({**ev, "ci": i})
+        evs.sort(key=lambda e: (e["s"], not e["allday"]))
+        # Keep what is on now and next, dropping finished ones first if there are too many.
+        while len(evs) > CAL_TO_DISPLAY:
+            done = next((i for i, e in enumerate(evs) if e["e"] <= now), None)
+            evs.pop(done if done is not None else len(evs) - 1)
+        names = []
+        for eid in self._cal_entities(c):
+            e = self.backend.get(eid)
+            names.append(E.clip(e.name if e else eid.split(".", 1)[1], 23))
+        return {"t": "cal", "e": c["entity"], "cn": names,
+                "l": [{"s": int(e["s"]), "e": int(e["e"]), "t": e["t"], "l": e["loc"], "c": e["ci"],
+                       "a": int(e["allday"])} for e in evs]}
+
+    def refresh_calendar(self, entity_id: str) -> None:
+        """A calendar changed: send it again to the displays showing it."""
+        self.calendars.invalidate(entity_id)
+        for s in list(self.sessions.values()):
+            if s.proto < 5:
+                continue
+            for c in self.registry.tiles(s.id):
+                if E.drawn_kind(c["entity"], c) == "calendar" and entity_id in self._cal_entities(c):
+                    s.due.pop(("cal", c["entity"]), None)
+
+                    async def send(s=s, c=c):
+                        msg = await self.cal_msg(c)
+                        if self.sessions.get(s.id) is s:
+                            s.send(msg)
+                    asyncio.ensure_future(send())
+
+    def signs_msg(self, display_id: str, now: float | None = None) -> dict:
+        """The signs on now for this display, oldest first (it shows the last)."""
+        now = now or time.time()
+        out = []
+        for m in reversed(self.messages.all()):
+            if M.active_sign(m, now) and self._is_for(display_id, m["displays"]):
+                out.append({"id": m["id"], "lay": 1 if m["layout"] == "banner" else 0,
+                            "bg": int(m["bg"][1:], 16), "fg": int(m["fg"][1:], 16), "ac": int(m["accent"][1:], 16),
+                            "pl": int(m["pulse"]), "ttl": m["sign_title"], "end": int(m["ends"] or 0),
+                            "snd": "" if m["sound"] == "none" else m["sound"], "vol": m["volume"],
+                            "ln": [{"t": ln["text"], "z": ln["size"], "a": "lcr".index(ln["align"][0]),
+                                    **({"c": int(ln["colour"][1:], 16)} if ln["colour"] else {})}
+                                   for ln in m["lines"]]})
+        return {"t": "signs", "l": out[-MAX_SIGNS:]}
+
+    def push_signs(self, force: bool = False) -> None:
+        """Send each display its signs when the set on now has changed."""
+        now = time.time()
+        for s in list(self.sessions.values()):
+            if s.proto < 5:
+                continue
+            msg = self.signs_msg(s.id, now)
+            key = json.dumps(msg, sort_keys=True)
+            if force or self._signs_sent.get(s.id) != key:
+                self._signs_sent[s.id] = key
+                s.send(msg)
+
+    async def apply_rules(self) -> None:
+        """Calendar rules: a sign while a matching event is on."""
+        now = time.time()
+        tz = self._tz()
+        changed = False
+        for i, r in enumerate(self.calendars.rules):
+            sid = f"cal-rule-{i}"
+            evs = await self.calendars.events(self.backend, r["calendar"], now - 1, now + 1)
+            hit = next((e for e in evs if e["s"] <= now < e["e"] and not e["allday"]
+                        and r["match"].casefold() in e["t"].casefold()), None)
+            old = self.messages.get(sid)
+            if not hit:
+                if old:
+                    self.messages.remove(sid)
+                    changed = True
+                continue
+            text = (r["text"].replace("{title}", hit["t"]).replace("{location}", hit["loc"])
+                    .replace("{end}", "{until}"))
+            want = {"type": "sign", "id": sid, "style": r["style"], "layout": r["layout"],
+                    "text": text, "until": hit["e"], "displays": r["displays"], "source": "calendar"}
+            if r["title"]:
+                want["title"] = r["title"].replace("{title}", hit["t"])
+            sig = json.dumps([want, int(hit["s"])], sort_keys=True)
+            if old and old.get("rule_sig") == sig:
+                continue
+            try:
+                m = self.messages.add(want, source="calendar", tz=tz)
+                m["rule_sig"] = sig
+                changed = True
+                log.info("calendar rule %d: sign for %r until %s", i + 1, hit["t"], M.clock_text(hit["e"], tz))
+            except ConfigError as err:
+                log.warning("calendar rule %d: %s", i + 1, err)
+        # Rules removed or renumbered: their signs go too.
+        for m in list(self.messages.items.values()):
+            if m["id"].startswith("cal-rule-") and int(m["id"].rsplit("-", 1)[1]) >= len(self.calendars.rules):
+                self.messages.remove(m["id"])
+                changed = True
+        if changed:
+            self.push_signs()
+            self._messages_changed()
+
+    def pushed_calendar(self, name: str, data) -> str:
+        entity_id = self.calendars.push(name, data)
+        self.backend.feeds.put_state(self.calendars.pushed_state(entity_id))
+        self.refresh_calendar(entity_id)
+        return entity_id
+
+    async def api_calendars(self, request: web.Request) -> web.Response:
+        cals = []
+        for eid, e in sorted(self.backend.states().items()):
+            if eid.startswith("calendar."):
+                cals.append({"entity": eid, "name": e.name, "pushed": eid in self.calendars.pushed,
+                             "state": e.state, "now": e.attributes.get("message")})
+        return web.json_response({"calendars": cals, "rules": self.calendars.rules, "styles": M.STYLES,
+                                  "colours": M.COLOURS})
+
+    async def api_calendar_events(self, request: web.Request) -> web.Response:
+        eid = request.match_info["entity_id"]
+        days = max(1, min(14, int(request.query.get("days", 3))))
+        tz = self._tz()
+        start = C.midnight(time.time(), tz)
+        evs = await self.calendars.events(self.backend, eid, start, start + days * 86400)
+        return web.json_response({"events": evs})
+
+    async def api_calendar_rules(self, request: web.Request) -> web.Response:
+        try:
+            rules = self.calendars.set_rules(await self._json(request))
+        except ConfigError as err:
+            return web.json_response({"error": str(err)}, status=400)
+        await self.apply_rules()
+        return web.json_response({"rules": rules})
+
+    async def api_calendar_push(self, request: web.Request) -> web.Response:
+        try:
+            eid = self.pushed_calendar(request.match_info["name"], await self._json(request))
+        except ConfigError as err:
+            return web.json_response({"error": str(err)}, status=400)
+        return web.json_response({"entity": eid, "events": len(self.calendars.pushed[eid]["events"])})
+
+    async def api_calendar_push_delete(self, request: web.Request) -> web.Response:
+        eid = C.PUSHED + request.match_info["name"]
+        if not self.calendars.remove_pushed(eid):
+            return web.json_response({"error": "no such pushed calendar"}, status=404)
+        self.backend.feeds.drop_state(eid)
+        return web.json_response({"removed": eid})
+
+    async def api_signs(self, request: web.Request) -> web.Response:
+        now = time.time()
+        return web.json_response({"signs": [m for m in self.messages.all() if m.get("type") == "sign"],
+                                  "active": [m["id"] for m in self.messages.all() if M.active_sign(m, now)],
+                                  "styles": M.STYLES, "colours": M.COLOURS})
+
     # ------------------------------------------------------------ messages
 
     def _msg_sessions(self, m: dict) -> list[DisplaySession]:
@@ -663,8 +853,18 @@ class Hub:
 
     async def post_message(self, data: dict, source: str = "api") -> dict:
         """Store a message and send it to its displays. Raises ConfigError."""
-        m = self.messages.add(data, source)
+        if data.get("clear") and data.get("id"):
+            gone = self.clear_messages(str(data["id"]))
+            self.push_signs()
+            return {"id": data["id"], "displays": [], "cleared": len(gone)}
+        m = self.messages.add(data, source, tz=self._tz())
         targets = self._msg_sessions(m)
+        if m.get("type") == "sign":
+            self.push_signs()
+            log.info("sign %s (%s, %s) %r to %s", m["id"], m["style"], source, m["sign_title"] or m["text"],
+                     ", ".join(s.id for s in targets) or "no display online")
+            self._messages_changed()
+            return {"id": m["id"], "displays": [s.id for s in targets], "message": m}
         path = None
         if m["popup"] and m["speak"] and any(s.hello.get("aud") for s in targets):
             path = await self._speech(" ".join(x for x in (m["title"], m["text"]) if x), None)
@@ -729,6 +929,7 @@ class Hub:
             gone = [m]
         self._withdrawn(gone)
         if gone:
+            self.push_signs()
             self._messages_changed()
         return gone
 
@@ -739,12 +940,21 @@ class Hub:
             log.warning("could not fire %s: %s", event, err)
 
     async def expire_forever(self) -> None:
+        """Messages that expire, signs that start or end, and calendar rules."""
+        last_rules = 0.0
         while True:
+            try:
+                if time.time() - last_rules >= RULES_EVERY:
+                    last_rules = time.time()
+                    await self.apply_rules()
+                gone = self.messages.expire()
+                if gone:
+                    self._withdrawn(gone)
+                    self._messages_changed()
+                self.push_signs()
+            except Exception:
+                log.exception("message upkeep failed")
             await asyncio.sleep(EXPIRE_TICK)
-            gone = self.messages.expire()
-            if gone:
-                self._withdrawn(gone)
-                self._messages_changed()
 
     async def api_messages(self, request: web.Request) -> web.Response:
         return web.json_response({"messages": self.messages.all(), "defaults": self.messages.defaults,
@@ -1250,6 +1460,12 @@ def make_app(hub: Hub) -> web.Application:
         web.get("/fw/{name}", hub.firmware_get),
         web.post("/api/alert", hub.api_alert),
         web.get("/api/messages", hub.api_messages),
+        web.get("/api/signs", hub.api_signs),
+        web.get("/api/calendars", hub.api_calendars),
+        web.put("/api/calendars/rules", hub.api_calendar_rules),
+        web.get("/api/calendars/{entity_id}/events", hub.api_calendar_events),
+        web.put("/api/calendars/push/{name}", hub.api_calendar_push),
+        web.delete("/api/calendars/push/{name}", hub.api_calendar_push_delete),
         web.post("/api/messages", hub.api_message_post),
         web.delete("/api/messages", hub.api_message_delete),
         web.put("/api/messages/defaults", hub.api_message_defaults),

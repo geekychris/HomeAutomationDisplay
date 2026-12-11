@@ -94,6 +94,7 @@ KIND_BY_DOMAIN = {
     "person": "sensor",
     "device_tracker": "sensor",
     "weather": "weather",
+    "calendar": "calendar",
     "sun": "sensor",
     "update": "sensor",
     "climate": "climate",
@@ -111,11 +112,11 @@ KIND_BY_DOMAIN = {
 # Domains whose state is a number, so a tile can draw them as a graph or gauge.
 NUMERIC_DOMAINS = {"sensor", "input_number", "number", "counter", "stock", "fx"}
 # Tiles two columns wide by default (a full row on the 2.8" screen).
-WIDE_BY_DEFAULT = {"climate", "weather", "media", "graph"}
+WIDE_BY_DEFAULT = {"climate", "weather", "media", "graph", "calendar"}
 # What firmware older than protocol 2 gets instead of the newer kinds.
 OLD_KIND = {"weather": "sensor", "media": "sensor", "graph": "sensor", "gauge": "sensor"}
 # Kinds that need a newer protocol: left out of the layout for older firmware.
-MIN_PROTO = {"calc": 3, "speaker": 3, "clock": 3, "messages": 4}
+MIN_PROTO = {"calc": 3, "speaker": 3, "clock": 3, "messages": 4, "calendar": 5}
 # The hub's tools: entity -> the kind the display draws.
 TOOL_KINDS = {"tool.calculator": "calc", "tool.speaker": "speaker", "tool.clock": "clock",
               "tool.messages": "messages"}
@@ -288,6 +289,10 @@ def tile_def(entity_id: str, e: EntityState | None, cfg: dict, proto: int = 2) -
         t["dim"] = bool(e and has_level(e))
     if proto >= 2 and cfg.get("wide", kind in WIDE_BY_DEFAULT):
         t["w"] = 2
+    if kind == "calendar":
+        if cfg.get("page"):
+            t["w"] = 4                  # the whole page
+        t["d"] = int(cfg.get("days") or 1)
     if kind == "graph":
         t["h"] = int(cfg.get("hours") or W.DEFAULT_HOURS)
     elif kind == "gauge":

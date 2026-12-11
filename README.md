@@ -44,6 +44,11 @@ flowchart LR
   stay for a set time or until someone acknowledges them, on any display.
   Send them from Home Assistant (`notify.send_message`, an event), MQTT or
   the admin page. [Messages](docs/messages.md).
+- **Calendars and signs.** A calendar tile (now and next, the day, or a
+  whole page) from any Home Assistant calendar, or one pushed over MQTT.
+  Signs like "QUIET · ON AIR", full screen or a banner, for a set time or
+  while a calendar event is on. [Calendars](docs/calendars.md),
+  [signs](docs/messages.md#signs).
 - **Updates over WiFi.** The hub installs new firmware on displays from
   its admin page, and a display goes back to its old firmware by itself if
   the new one does not work. A crash or a hang restarts the display and
@@ -92,6 +97,7 @@ make hub        # mock house: http://localhost:8390/, virtual display: http://lo
 | [docs/architecture.md](docs/architecture.md) | How the pieces fit, with diagrams: startup, taps, layouts, reconnects, firmware internals, security |
 | [docs/extending.md](docs/extending.md) | Adding entity types, tile kinds and backends; porting to other boards; releasing |
 | [docs/alerts.md](docs/alerts.md) | Alerts and speech, the radio, timers and alarms, screen brightness, and the events automations use |
+| [docs/calendars.md](docs/calendars.md) | Calendar tiles, calendars pushed from outside Home Assistant, and signs that follow a calendar |
 | [docs/messages.md](docs/messages.md) | Messages: the list tile, popups, severities, acknowledging; sending from Home Assistant (notify, events), MQTT and the admin page |
 | [docs/ota.md](docs/ota.md) | Firmware updates over WiFi, rollback, the watchdog and reading crash reports |
 | [docs/protocol.md](docs/protocol.md) | The display ↔ hub messages |
