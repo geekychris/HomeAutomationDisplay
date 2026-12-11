@@ -96,6 +96,37 @@ static void line(lv_obj_t *parent, const char *s, const lv_font_t *f, lv_color_t
 
 static void pulse_cb(void *obj, int32_t v) { lv_obj_set_style_border_opa(obj, (lv_opa_t)v, 0); }
 
+// Signs hidden here (Hide): the others still show them. By id; forgotten
+// once the sign is gone.
+static char s_hidden[HUB_MAX_SIGNS][24];
+static char s_status[40] = "No sign";
+static uint32_t s_status_colour;
+static bool s_dirty;                    // shown or hidden changed: pick again, redraw the panel
+// The Signs panel (a Signs tile opens it).
+static lv_obj_t *s_panel, *s_plist;
+// End asks first: armed by the first tap, for a few seconds.
+static int64_t s_end_armed_us;
+static char s_end_armed_id[24];
+
+static bool hidden(const char *id)
+{
+    for (int i = 0; i < HUB_MAX_SIGNS; i++)
+        if (s_hidden[i][0] && !strcmp(s_hidden[i], id)) return true;
+    return false;
+}
+
+static void set_hidden(const char *id, bool hide)
+{
+    for (int i = 0; i < HUB_MAX_SIGNS; i++)
+        if (s_hidden[i][0] && !strcmp(s_hidden[i], id)) s_hidden[i][0] = 0;
+    if (hide)
+        for (int i = 0; i < HUB_MAX_SIGNS; i++)
+            if (!s_hidden[i][0]) { snprintf(s_hidden[i], 24, "%s", id); break; }
+    s_dirty = true;
+}
+
+static bool ended(const hub_sign_t *S, uint32_t now) { return S->end && now && now >= S->end; }
+
 static void close_sign(void)
 {
     if (s_obj) {
@@ -105,6 +136,22 @@ static void close_sign(void)
     s_obj = NULL;
 }
 
+// "End" twice within 4 s takes the sign down on every display.
+static bool end_sign(const char *id, lv_obj_t *label)
+{
+    const int64_t now = esp_timer_get_time();
+    if (strcmp(s_end_armed_id, id) || now - s_end_armed_us > 4000000) {
+        snprintf(s_end_armed_id, sizeof(s_end_armed_id), "%s", id);
+        s_end_armed_us = now;
+        if (label) lv_label_set_text(label, "End for all?");
+        return false;
+    }
+    s_end_armed_id[0] = 0;
+    hub_msg_remove(id);
+    set_hidden(id, true);               // gone here at once; the hub's new list follows
+    return true;
+}
+
 static void build(void);
 
 static void on_tap(lv_event_t *e)
@@ -112,6 +159,25 @@ static void on_tap(lv_event_t *e)
     if (s_cur.banner) return;
     s_small = !s_small;
     build();
+}
+
+static void on_hide(lv_event_t *e) { set_hidden(s_cur.id, true); }
+static void on_end(lv_event_t *e) { end_sign(s_cur.id, lv_obj_get_child(lv_event_get_target(e), 0)); }
+
+static lv_obj_t *small_button(lv_obj_t *parent, const char *text, uint32_t bg, uint32_t fg, lv_event_cb_t cb, void *arg)
+{
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_set_style_bg_color(b, lv_color_hex(bg), 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_60, 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_set_style_pad_hor(b, PX(10), 0);
+    lv_obj_set_style_pad_ver(b, PX(5), 0);
+    lv_obj_t *l = lv_label_create(b);
+    lv_label_set_text(l, text);
+    lv_obj_set_style_text_font(l, UI.body, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(fg), 0);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, arg);
+    return b;
 }
 
 static void build(void)
@@ -134,7 +200,8 @@ static void build(void)
 
     if (banner) {
         // One strip under the top bar (which stays usable: page arrows,
-        // settings): the title, then the first lines a size smaller.
+        // settings): the title, the first lines a size smaller, and Hide /
+        // End on the right.
         lv_obj_set_size(s_obj, UI.w, LV_SIZE_CONTENT);
         lv_obj_set_y(s_obj, dashboard_bar_height());
         lv_obj_set_style_pad_hor(s_obj, PX(12), 0);
@@ -158,6 +225,8 @@ static void build(void)
         for (int i = 0; i < S->nln && i < 2; i++)
             line(col, S->ln[i].t, font(S->ln[i].z > 2 ? 2 : S->ln[i].z > 0 ? S->ln[i].z - 1 : 0),
                  S->ln[i].c >= 0 ? lv_color_hex((uint32_t)S->ln[i].c) : fg, 0);
+        small_button(s_obj, LV_SYMBOL_EYE_CLOSE " Hide", 0x000000, S->fg, on_hide, NULL);
+        small_button(s_obj, LV_SYMBOL_CLOSE " End", 0x000000, S->fg, on_end, NULL);
     } else {
         lv_obj_set_size(s_obj, UI.w, UI.h);
         lv_obj_set_style_pad_all(s_obj, PX(16), 0);
@@ -190,22 +259,193 @@ static void build(void)
     }
 }
 
+// ---------------------------------------------------------------- the Signs panel
+
+static void panel_list(void);
+
+static void free_id_cb(lv_event_t *e) { lv_free(lv_event_get_user_data(e)); }
+
+// From the panel's own buttons: deleted after their event is done.
+static void on_panel_close(lv_event_t *e)
+{
+    if (s_panel) lv_obj_delete_async(s_panel);
+    s_panel = s_plist = NULL;
+}
+
+static void on_show_id(lv_event_t *e)
+{
+    set_hidden(lv_event_get_user_data(e), false);
+    // Shown again: full size, and the panel closes so it can be seen.
+    s_small = false;
+    on_panel_close(e);
+}
+static void on_hide_id(lv_event_t *e) { set_hidden(lv_event_get_user_data(e), true); }
+static void on_end_id(lv_event_t *e)
+{
+    if (end_sign(lv_event_get_user_data(e), lv_obj_get_child(lv_event_get_target(e), 0))) s_dirty = true;
+}
+
+// Quick starts: a sign on every display, as if sent from the admin page.
+typedef struct { const char *label, *style; int minutes; } preset_t;
+static const preset_t PRESETS[] = {
+    { "On air · 30 min", "on_air", 30 }, { "On air · 1 h", "on_air", 60 }, { "On air · until ended", "on_air", 0 },
+    { "Quiet · 30 min", "quiet", 30 }, { "Quiet · 1 h", "quiet", 60 },
+};
+
+static void on_preset(lv_event_t *e)
+{
+    const preset_t *p = lv_event_get_user_data(e);
+    if (hub_sign_start(p->style, p->minutes)) on_panel_close(e);
+}
+
+static void panel_list(void)
+{
+    if (!s_plist) return;
+    lv_obj_clean(s_plist);
+    const uint32_t now = netcfg_time_valid() ? (uint32_t)time(NULL) : 0;
+    int shown = 0;
+    for (int i = s_n - 1; i >= 0; i--) {
+        const hub_sign_t *S = &s_list[i];
+        if (ended(S, now)) continue;
+        shown++;
+        lv_obj_t *row = lv_obj_create(s_plist);
+        lv_obj_remove_style_all(row);
+        lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_set_style_bg_color(row, lv_color_hex(S->bg), 0);
+        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(row, PX(6), 0);
+        lv_obj_set_style_border_color(row, lv_color_hex(S->ac), 0);
+        lv_obj_set_style_border_width(row, PX(2), 0);
+        lv_obj_set_style_pad_all(row, PX(8), 0);
+        lv_obj_set_style_pad_column(row, PX(8), 0);
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *t = lv_label_create(row);
+        char until[24] = "until ended";
+        if (S->end) {
+            const time_t tt = S->end;
+            struct tm tm;
+            localtime_r(&tt, &tm);
+            strftime(until, sizeof(until), "until %H:%M", &tm);
+        }
+        lv_label_set_text_fmt(t, "%s%s%s\n%s%s", S->title, S->title[0] && S->nln ? "  " : "", S->nln ? S->ln[0].t : "",
+                              until, hidden(S->id) ? " · hidden here" : "");
+        lv_obj_set_style_text_font(t, UI.body, 0);
+        lv_obj_set_style_text_color(t, lv_color_hex(S->fg), 0);
+        lv_obj_set_flex_grow(t, 1);
+        lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
+        // The buttons keep the sign's id (a copy: s_list changes).
+        char *id = lv_malloc(24);
+        if (!id) continue;
+        snprintf(id, 24, "%s", S->id);
+        lv_obj_t *b = hidden(S->id) ? small_button(row, LV_SYMBOL_EYE_OPEN " Show", 0x000000, S->fg, on_show_id, id)
+                                    : small_button(row, LV_SYMBOL_EYE_CLOSE " Hide", 0x000000, S->fg, on_hide_id, id);
+        (void)b;
+        small_button(row, LV_SYMBOL_CLOSE " End", 0x000000, S->fg, on_end_id, id);
+        lv_obj_add_event_cb(row, free_id_cb, LV_EVENT_DELETE, id);
+    }
+    if (!shown) {
+        lv_obj_t *l = lv_label_create(s_plist);
+        lv_label_set_text(l, "No sign is on.");
+        lv_obj_set_style_text_font(l, UI.body, 0);
+        lv_obj_set_style_text_color(l, lv_color_hex(0xb0b0b0), 0);
+    }
+}
+
+void signs_open(void)
+{
+    if (s_panel) return;
+    s_panel = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(s_panel);
+    lv_obj_set_size(s_panel, UI.w, UI.h);
+    lv_obj_set_style_bg_color(s_panel, lv_color_hex(0x15171a), 0);
+    lv_obj_set_style_bg_opa(s_panel, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_all(s_panel, PX(8), 0);
+    lv_obj_set_style_pad_row(s_panel, PX(8), 0);
+    lv_obj_set_flex_flow(s_panel, LV_FLEX_FLOW_COLUMN);
+    lv_obj_add_flag(s_panel, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_text_color(s_panel, lv_color_white(), 0);
+
+    lv_obj_t *top = lv_obj_create(s_panel);
+    lv_obj_remove_style_all(top);
+    lv_obj_set_size(top, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(top, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(top, PX(10), 0);
+    small_button(top, LV_SYMBOL_CLOSE, 0x2a2f35, 0xffffff, on_panel_close, NULL);
+    lv_obj_t *h = lv_label_create(top);
+    lv_label_set_text(h, "Signs");
+    lv_obj_set_style_text_font(h, UI.mid, 0);
+
+    s_plist = lv_obj_create(s_panel);
+    lv_obj_remove_style_all(s_plist);
+    lv_obj_set_size(s_plist, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(s_plist, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(s_plist, PX(6), 0);
+
+    lv_obj_t *l = lv_label_create(s_panel);
+    lv_label_set_text(l, "Put one up, on every display:");
+    lv_obj_set_style_text_font(l, UI.small, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(0xb0b0b0), 0);
+    lv_obj_t *pr = lv_obj_create(s_panel);
+    lv_obj_remove_style_all(pr);
+    lv_obj_set_size(pr, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(pr, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_style_pad_gap(pr, PX(6), 0);
+    for (size_t i = 0; i < sizeof(PRESETS) / sizeof(PRESETS[0]); i++)
+        small_button(pr, PRESETS[i].label, !strcmp(PRESETS[i].style, "on_air") ? 0x7a0b0b : 0x1a237e, 0xffffff,
+                     on_preset, (void *)&PRESETS[i]);
+    panel_list();
+}
+
+void signs_status(char *buf, size_t n, uint32_t *colour)
+{
+    snprintf(buf, n, "%s", s_status);
+    *colour = s_status_colour;
+}
+
+// ---------------------------------------------------------------- each tick
+
 void signs_tick(void)
 {
     const uint32_t seq = hub_signs_seq();
-    bool changed = false;
+    bool changed = s_dirty;
+    s_dirty = false;
     if (seq != s_seq) {
         if (!s_list && !(s_list = malloc(sizeof(hub_sign_t) * HUB_MAX_SIGNS))) return;
         s_seq = seq;
         s_n = hub_signs(s_list, HUB_MAX_SIGNS);
         changed = true;
+        // Forget hidden ones that are gone.
+        for (int h = 0; h < HUB_MAX_SIGNS; h++) {
+            bool there = false;
+            for (int i = 0; i < s_n; i++) there |= s_hidden[h][0] && !strcmp(s_hidden[h], s_list[i].id);
+            if (!there) s_hidden[h][0] = 0;
+        }
     }
     // The newest that has not ended (by the display's own clock too, so a
-    // sign ends on time even if the hub is not there to say so).
+    // sign ends on time even if the hub is not there to say so) and is not
+    // hidden here.
     const uint32_t now = netcfg_time_valid() ? (uint32_t)time(NULL) : 0;
-    const hub_sign_t *pick = NULL;
-    for (int i = s_n - 1; i >= 0 && !pick; i--)
-        if (!s_list[i].end || !now || now < s_list[i].end) pick = &s_list[i];
+    const hub_sign_t *pick = NULL, *hid = NULL;
+    for (int i = s_n - 1; i >= 0; i--) {
+        if (ended(&s_list[i], now)) continue;
+        if (hidden(s_list[i].id)) { if (!hid) hid = &s_list[i]; }
+        else if (!pick) pick = &s_list[i];
+    }
+    // For a Signs tile.
+    const hub_sign_t *st = pick ? pick : hid;
+    if (st) {
+        snprintf(s_status, sizeof(s_status), "%.28s%s", st->title[0] ? st->title : st->nln ? st->ln[0].t : "Sign",
+                 pick ? "" : " · hidden");
+        s_status_colour = st->ac;
+    } else {
+        snprintf(s_status, sizeof(s_status), "No sign");
+        s_status_colour = 0;
+    }
+    if (changed && s_panel) panel_list();
+
     if (!pick) {
         if (s_obj) {
             close_sign();
@@ -216,11 +456,12 @@ void signs_tick(void)
     }
     const bool other = strcmp(pick->id, s_cur.id) != 0;
     if (other || (changed && memcmp(pick, &s_cur, sizeof(s_cur)))) {
+        const bool fresh = other && strcmp(s_last_sound_id, pick->id);
         s_cur = *pick;
-        if (other) {
+        if (fresh) {                    // new (not one shown again after Hide)
             s_small = false;
             display_wake();
-            if (s_cur.snd[0] && strcmp(s_last_sound_id, s_cur.id)) hub_speaker_sound(s_cur.snd, s_cur.vol);
+            if (s_cur.snd[0]) hub_speaker_sound(s_cur.snd, s_cur.vol);
             snprintf(s_last_sound_id, sizeof(s_last_sound_id), "%s", s_cur.id);
         }
         build();

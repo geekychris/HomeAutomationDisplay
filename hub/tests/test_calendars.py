@@ -141,6 +141,22 @@ class HubTests(unittest.IsolatedAsyncioTestCase):
         await self.client.post("/api/messages", json={"id": "onair", "clear": True})
         self.assertEqual((await self.until(ws, "signs"))["l"], [])
 
+    async def test_quick_start_from_a_display(self):
+        await self.client.put("/api/displays/p4-a", json={"name": "Studio door", "pages": [
+            {"name": "x", "tiles": [{"entity": "tool.signs"}]}]})
+        ws = await self.connect("p4-a", proto=6)
+        lay = await self.until(ws, "layout")
+        self.assertEqual(lay["pages"][0]["tiles"][0]["k"], "signs")
+        await self.until(ws, "signs")
+        await ws.send_json({"t": "sign", "style": "on_air", "minutes": 30})
+        sign = (await self.until(ws, "signs"))["l"][0]
+        self.assertEqual((sign["id"], sign["ttl"]), ("quick-on_air", "ON AIR"))
+        self.assertEqual(self.hub.messages.get("quick-on_air")["source"], "Studio door")
+        await ws.send_json({"t": "del", "id": "quick-on_air"})          # End, from the panel
+        self.assertEqual((await self.until(ws, "signs"))["l"], [])
+        await ws.send_json({"t": "sign", "style": "disco", "minutes": 5})
+        self.assertIn("not a sign", (await self.until(ws, "error"))["msg"])
+
     async def test_rule_shows_a_sign_while_an_event_is_on(self):
         now = time.time()
         self.hub.pushed_calendar("studio", [{"start": now - 60, "end": now + 1800, "summary": "Recording: podcast"},

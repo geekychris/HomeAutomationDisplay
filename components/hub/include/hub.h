@@ -68,11 +68,11 @@ typedef union {
 } hub_extra_t;
 
 // The tile's corner symbol, from the layout's "ic".
-typedef enum { HUB_IC_POWER, HUB_IC_FAN, HUB_IC_COVER, HUB_IC_BELL, HUB_IC_LOCK, HUB_IC_PLAY, HUB_IC_CALC, HUB_IC_SPEAKER, HUB_IC_CLOCK, HUB_IC_MSG } hub_icon_t;
+typedef enum { HUB_IC_POWER, HUB_IC_FAN, HUB_IC_COVER, HUB_IC_BELL, HUB_IC_LOCK, HUB_IC_PLAY, HUB_IC_CALC, HUB_IC_SPEAKER, HUB_IC_CLOCK, HUB_IC_MSG, HUB_IC_SIGN } hub_icon_t;
 
 // Tiles that open something on the display itself rather than act on an
 // entity: drawn as a button.
-typedef enum { HUB_TOOL_NONE, HUB_TOOL_CALC, HUB_TOOL_SPEAKER, HUB_TOOL_CLOCK, HUB_TOOL_MSGS } hub_tool_t;
+typedef enum { HUB_TOOL_NONE, HUB_TOOL_CALC, HUB_TOOL_SPEAKER, HUB_TOOL_CLOCK, HUB_TOOL_MSGS, HUB_TOOL_SIGNS } hub_tool_t;
 
 typedef struct {
     char       entity[HUB_ENTITY_LEN];
@@ -215,6 +215,9 @@ typedef struct {
     int      vol;
 } hub_sign_t;
 int  hub_signs(hub_sign_t *out, int max);
+// Ask the hub to put up a sign on every display (protocol 6): a style it
+// knows ("on_air", "quiet", ...), for `minutes` (0: until ended).
+bool hub_sign_start(const char *style, int minutes);
 uint32_t hub_signs_seq(void);
 
 // The speaker, on boards with one (board_has_audio()).

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.1
+
+- **Signs can be hidden and ended on a display.**
+  - The banner has **Hide** (this display only) and **End** (every
+    display; tap twice to confirm).
+  - A new **Signs** tile (`tool.signs`) shows what's on, including "·
+    hidden". Its panel shows a hidden sign again, hides or ends any sign,
+    and has quick starts (on air for 30 min / 1 h / until ended, quiet for
+    30 min / 1 h).
+
 ## 0.10.0
 
 - **Calendar tiles.**

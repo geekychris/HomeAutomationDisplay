@@ -34,7 +34,7 @@ from .registry import ConfigError, Registry
 
 log = logging.getLogger(__name__)
 
-PROTO = 5
+PROTO = 6
 # Alerts (docs/alerts.md): the display's built-in sounds, and limits.
 SOUNDS = ("chime", "doorbell", "alarm", "timer", "none")
 MAX_ALERT_TITLE = 31
@@ -547,6 +547,21 @@ class Hub:
                 msg = self.messages.get(mid)
                 if msg and self._is_for(s.id, msg["displays"]):
                     self.clear_messages(mid)
+        elif t == "sign":
+            # A quick start from a display's Signs panel: on every display.
+            style = str(m.get("style") or "")
+            try:
+                minutes = int(m.get("minutes") or 0)
+            except (TypeError, ValueError):
+                minutes = 0
+            if style not in M.STYLES or not 0 <= minutes <= 24 * 60:
+                s.send({"t": "error", "msg": "not a sign this hub knows"})
+                return
+            data = {"type": "sign", "id": f"quick-{style}", "style": style,
+                    "text": "until {until}" if minutes else "", "source": self.display_names().get(s.id, s.id)}
+            if minutes:
+                data["minutes"] = minutes
+            await self.post_message(data, source=data["source"])
         elif t == "say":
             # The speaker panel's test: speak it back on that display.
             text = E.clip(str(m.get("msg") or ""), MAX_ALERT_TEXT)
