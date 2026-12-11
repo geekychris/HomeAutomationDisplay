@@ -40,7 +40,8 @@ CURRENCY = re.compile(r"^([A-Z]{3})[/ _-]?([A-Z]{3})$")
 
 
 def feed_domain(entity_id: str) -> bool:
-    return entity_id.split(".", 1)[0] in FEED_DOMAINS
+    """The hub's own entities: quotes, tools and pushed calendars."""
+    return entity_id.split(".", 1)[0] in FEED_DOMAINS or entity_id.startswith("calendar.had_")
 
 
 def parse_symbols(stocks: list[str] | str | None, currencies: list[str] | str | None) -> dict[str, str]:
@@ -130,6 +131,18 @@ class Feeds:
                                                  {"friendly_name": symbol, "symbol": symbol})
         for entity_id, name in TOOLS.items():
             self.states[entity_id] = EntityState(entity_id, "on", {"friendly_name": name})
+
+    def put_state(self, e: EntityState, notify: bool = True) -> None:
+        """An entity of the hub's own (a pushed calendar), new or changed."""
+        self.states[e.entity_id] = e
+        for listener in self._listeners if notify else []:
+            try:
+                listener(e)
+            except Exception:
+                log.exception("state listener failed")
+
+    def drop_state(self, entity_id: str) -> None:
+        self.states.pop(entity_id, None)
 
     def _session(self):
         if self._session_factory:
@@ -273,3 +286,6 @@ class WithFeeds(Backend):
 
     async def fire_event(self, event: str, data: dict) -> None:
         await self.inner.fire_event(event, data)
+
+    async def calendar_events(self, entity_id: str, start: float, end: float) -> list[dict]:
+        return await self.inner.calendar_events(entity_id, start, end)

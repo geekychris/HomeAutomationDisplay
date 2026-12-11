@@ -338,6 +338,17 @@ class HomeAssistantBackend(Backend):
     def time_zone(self) -> str | None:
         return self._time_zone
 
+    async def calendar_events(self, entity_id: str, start: float, end: float) -> list[dict]:
+        if not self._connected:
+            raise ConnectionError("not connected to Home Assistant")
+        import datetime as dt
+        iso = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat()
+        result = await self._command({
+            "type": "call_service", "domain": "calendar", "service": "get_events",
+            "service_data": {"start_date_time": iso(start), "end_date_time": iso(end)},
+            "target": {"entity_id": entity_id}, "return_response": True}) or {}
+        return ((result.get("response") or {}).get(entity_id) or {}).get("events") or []
+
     async def fire_event(self, event: str, data: dict) -> None:
         await self._command({"type": "fire_event", "event_type": event, "event_data": data})
 

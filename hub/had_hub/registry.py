@@ -96,6 +96,26 @@ def validate_layout(cfg: dict, info: dict | None = None) -> dict:
                 raise ConfigError(f"{entity}: the gauge's max must be above its min")
             if t.get("wide") is not None:
                 clean["wide"] = bool(t["wide"])
+            if E.tile_kind(entity) == "calendar":
+                if t.get("days") not in (None, ""):
+                    try:
+                        days = int(t["days"])
+                    except (TypeError, ValueError):
+                        raise ConfigError(f"{entity}: days must be a whole number") from None
+                    if not 1 <= days <= 7:
+                        raise ConfigError(f"{entity}: a calendar tile shows 1 to 7 days")
+                    clean["days"] = days
+                also = t.get("also") or []
+                if isinstance(also, str):
+                    also = [x.strip() for x in also.split(",") if x.strip()]
+                if not isinstance(also, list) or not all(isinstance(x, str) and x.startswith("calendar.") for x in also):
+                    raise ConfigError(f"{entity}: also is a list of other calendars")
+                if len(also) > 3:
+                    raise ConfigError(f"{entity}: at most 3 other calendars on one tile")
+                if also:
+                    clean["also"] = also
+                if t.get("page"):
+                    clean["page"] = True
             tiles.append(clean)
         if len(tiles) > per_page:
             raise ConfigError(f"page '{pname}' has {len(tiles)} tiles; the most is {per_page}")

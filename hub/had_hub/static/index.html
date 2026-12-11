@@ -91,6 +91,7 @@ h2.next { margin-top: 20px; }
 .chip.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .opts-row { display: flex; gap: 6px 12px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
 .opts-row label { display: flex; gap: 4px; align-items: center; }
+.sign-preview { border: 3px solid; border-radius: 8px; padding: 12px; margin: 8px 0; text-align: center; line-height: 1.3; }
 .msg { border-left: 4px solid var(--line); padding: 4px 8px; margin: 4px 0; background: var(--chip); border-radius: 4px; font-size: 13px; }
 .linkish { background: none; border: 0; padding: 0; color: var(--accent); font-size: 12px; }
 #addto { margin: 8px 0 4px; padding: 6px 8px; background: var(--chip); border-radius: 6px; font-size: 12px; }
@@ -137,6 +138,10 @@ footer { padding: 4px 20px 20px; font-size: 12px; color: var(--muted); text-alig
     <div id="audio"></div>
     <h2 class="next">Messages</h2>
     <div id="messages"></div>
+    <h2 class="next">Signs</h2>
+    <div id="signs"></div>
+    <h2 class="next">Calendars</h2>
+    <div id="calendars"></div>
   </section>
 
   <section class="panel" id="editor"><div class="empty">Pick a display on the left.</div></section>
@@ -168,7 +173,7 @@ footer { padding: 4px 20px 20px; font-size: 12px; color: var(--muted); text-alig
 <footer>&copy; 2026 Chris Collins &middot; <a href="https://github.com/geekychris/HomeAutomationDisplay/blob/master/LICENSE" target="_blank" rel="noopener">MIT License</a></footer>
 
 <script>
-const KIND_ICON = { light: "💡", switch: "⏻", sensor: "📈", climate: "🌡", button: "▶", weather: "⛅", media: "🎵", calc: "🧮", speaker: "🔊", clock: "⏰", messages: "💬" };
+const KIND_ICON = { light: "💡", switch: "⏻", sensor: "📈", climate: "🌡", button: "▶", weather: "⛅", media: "🎵", calc: "🧮", speaker: "🔊", clock: "⏰", messages: "💬", calendar: "📅" };
 const DOMAIN_ICON = { fan: "🌀", cover: "🪟", lock: "🔒", automation: "⚙", person: "🧍", weather: "⛅", scene: "🎬", script: "📜" };
 const iconOf = e => DOMAIN_ICON[e?.domain] || KIND_ICON[e?.kind] || "?";
 // Relative to the page, so the hub works behind Home Assistant's ingress (/api/hassio_ingress/<token>/).
@@ -339,6 +344,18 @@ function renderTile(p, t, ti) {
       view === "gauge" ? field("max", "Max", "num") : null,
       kind === "sensor" && view !== "graph" ? field("warn", "Warn ≥", "num") : null,
       kind === "sensor" && view !== "graph" ? field("bad", "Bad ≥", "num") : null,
+      kind === "calendar" ? h("select", { title: "Days shown: today, or today and the days after",
+          onchange: ev => { const v = +ev.target.value; if (v === 1) delete t.days; else t.days = v; change(); } },
+        ...[1, 2, 3, 5, 7].map(n => h("option", { value: n, selected: (t.days || 1) === n || undefined }, n === 1 ? "Today" : `${n} days`))) : null,
+      kind === "calendar" ? h("label", { class: "small muted", title: "The tile takes the whole page" },
+        h("input", { type: "checkbox", checked: !!t.page, onchange: ev => { if (ev.target.checked) t.page = true; else delete t.page; change(); } }), " Whole page") : null,
+      kind === "calendar" ? h("select", { title: "Show another calendar's events on this tile too (its own colour)",
+          onchange: ev => { if (ev.target.value) { t.also = [...(t.also || []), ev.target.value]; change(); renderEditor(); } } },
+        h("option", { value: "" }, t.also?.length ? `+ ${t.also.length} more` : "+ another calendar"),
+        ...Object.values(entities).filter(x => x.kind === "calendar" && x.entity_id !== t.entity && !(t.also || []).includes(x.entity_id))
+          .map(x => h("option", { value: x.entity_id }, nameOf(x.entity_id)))) : null,
+      kind === "calendar" && t.also?.length ? h("button", { class: "linkish", title: (t.also || []).join(", "),
+          onclick: () => { delete t.also; change(); renderEditor(); } }, "clear others") : null,
       h("label", { class: "small muted", title: "Two columns wide (a full row on the 2.8\" screen)" },
         h("input", { type: "checkbox", checked: wide, onchange: ev => {
           if (ev.target.checked === wideDefault) delete t.wide; else t.wide = ev.target.checked; change(); } }), " Wide")),
@@ -594,6 +611,118 @@ function renderMessages() {
       "acknowledgements go to had/message/<id>/ack. In Home Assistant: notify.send_message to a Display Hub notify entity, ",
       "or fire had_message (text, title, severity, displays, popup, seconds, ack, list, sound, id, expires); had_message_ack fires when one is acknowledged."));
 }
+
+// ------------------------------------------------------------ signs (the whole hub)
+let signs = { signs: [], active: [], styles: {}, colours: {} };
+let signForm = { style: "on_air", title: "", text: "Recording\nuntil {until}", layout: "full", display: "all",
+                 when: "minutes", minutes: 30, until: "", from: "" };
+async function loadSigns() {
+  try { signs = await api("GET", "/api/signs"); } catch { return; }
+  renderSigns();
+}
+function signPreview(f) {
+  const st = signs.styles[f.style] || {};
+  const title = f.title === "" ? st.title : f.title;
+  const esc = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const safeColour = c => signs.colours[c.toLowerCase()] || (/^#[0-9a-f]{6}$/i.test(c) ? c : "inherit");
+  const until = f.when === "until" ? (f.until || "…") : f.when === "minutes" ? `+${f.minutes} min` : "";
+  const colourise = s => esc(s).replace(/\[([#a-z0-9]+)\]/gi, (m, c) => `<span style="color:${safeColour(c)}">`)
+    .replace(/\[\/\]/g, "</span>").replace("{until}", esc(until));
+  const el = h("div", { class: "sign-preview", style: `background:${st.bg};color:${st.fg};border-color:${st.accent}` });
+  el.innerHTML = (title ? `<div style="font-size:22px;font-weight:700;color:${st.accent}">${esc(title)}</div>` : "")
+    + f.text.split("\n").slice(0, 4).map((l, i) => `<div style="font-size:${i === 0 && !title ? 18 : 14}px">${colourise(l)}</div>`).join("");
+  return el;
+}
+function renderSigns() {
+  const box = $("#signs");
+  if (!box || !Object.keys(signs.styles).length) return;
+  const f = signForm;
+  const preview = h("div", {}, signPreview(f));
+  const repaint = () => preview.replaceChildren(signPreview(f));
+  const show = async () => {
+    const body = { type: "sign", style: f.style, text: f.text, layout: f.layout, displays: f.display };
+    if (f.title !== "") body.title = f.title;
+    if (f.from) body.from = f.from;
+    if (f.when === "minutes" && f.minutes) body.minutes = Number(f.minutes);
+    if (f.when === "until" && f.until) body.until = f.until;
+    try { const r = await api("POST", "/api/messages", body); say(`Sign on ${r.displays.length} display(s).`); }
+    catch (err) { say(err.message, true); }
+  };
+  const clear = id => async () => { try { await api("DELETE", `/api/messages/${id}`); } catch (err) { say(err.message, true); } };
+  const now = Date.now() / 1000;
+  box.replaceChildren(
+    h("p", { class: "small muted" }, "A big notice on the displays, like QUIET - ON AIR. Lines can colour words: [red]LIVE[/]. {until} becomes the end time."),
+    h("div", { class: "opts-row" },
+      h("select", { onchange: e => { f.style = e.target.value; repaint(); } },
+        ...Object.keys(signs.styles).map(s => h("option", { value: s, selected: s === f.style || undefined }, s.replace("_", " ")))),
+      h("input", { placeholder: "Title (the style's)", value: f.title, style: "width:140px", oninput: e => { f.title = e.target.value; repaint(); } }),
+      h("select", { onchange: e => { f.layout = e.target.value; } },
+        h("option", { value: "full", selected: f.layout === "full" || undefined }, "Full screen"),
+        h("option", { value: "banner", selected: f.layout === "banner" || undefined }, "Banner"))),
+    h("textarea", { rows: 3, style: "width:100%;box-sizing:border-box", placeholder: "Up to 4 lines",
+      oninput: e => { f.text = e.target.value; repaint(); } }, f.text),
+    h("div", { class: "opts-row" },
+      h("select", { onchange: e => { f.when = e.target.value; renderSigns(); } },
+        h("option", { value: "minutes", selected: f.when === "minutes" || undefined }, "for"),
+        h("option", { value: "until", selected: f.when === "until" || undefined }, "until"),
+        h("option", { value: "none", selected: f.when === "none" || undefined }, "until cleared")),
+      f.when === "minutes" ? h("span", {}, h("input", { type: "number", min: 1, value: f.minutes, style: "width:60px",
+        oninput: e => { f.minutes = e.target.value; repaint(); } }), " min") : null,
+      f.when === "until" ? h("input", { type: "time", value: f.until, oninput: e => { f.until = e.target.value; repaint(); } }) : null,
+      h("label", { title: "Leave empty to start now" }, "from ", h("input", { type: "time", value: f.from, oninput: e => { f.from = e.target.value; } })),
+      h("select", { onchange: e => { f.display = e.target.value; } }, h("option", { value: "all" }, "Every display"),
+        ...displays.map(d => h("option", { value: d.id, selected: d.id === f.display || undefined }, d.name || d.info?.name || d.id))),
+      h("button", { onclick: show }, "Show sign")),
+    preview,
+    ...signs.signs.map(m => h("div", { class: "msg", style: `border-left-color:${m.accent}` },
+      h("div", { class: "row", style: "justify-content:space-between" },
+        h("span", {}, h("b", {}, m.sign_title || m.title), " ", m.lines.map(l => l.text).join(" / ")),
+        h("button", { class: "icon", title: "Take it down", onclick: clear(m.id) }, "✕")),
+      h("div", { class: "small muted" }, (signs.active.includes(m.id) ? "showing" : m.starts > now ? `from ${whenText(m.starts)}` : "")
+        + (m.ends ? ` · until ${whenText(m.ends)}` : " · until cleared") + ` · ${m.source}` + (m.displays ? ` · ${m.displays.join(", ")}` : "")))));
+}
+
+// ------------------------------------------------------------ calendars (the whole hub)
+let cals = { calendars: [], rules: [], styles: {} }, rulesDirty = false;
+async function loadCalendars() {
+  try { cals = await api("GET", "/api/calendars"); } catch { return; }
+  rulesDirty = false;
+  renderCalendars();
+}
+function renderCalendars() {
+  const box = $("#calendars");
+  if (!box) return;
+  const rules = cals.rules;
+  const dirty = () => { rulesDirty = true; saveBtn.disabled = false; };
+  const saveBtn = h("button", { disabled: !rulesDirty, onclick: async () => {
+    try { cals.rules = (await api("PUT", "/api/calendars/rules", rules)).rules; rulesDirty = false; say("Calendar rules saved."); renderCalendars(); loadSigns(); }
+    catch (err) { say(err.message, true); }
+  } }, "Save rules");
+  const calSelect = r => h("select", { onchange: e => { r.calendar = e.target.value; dirty(); } },
+    h("option", { value: "" }, "— calendar —"),
+    ...cals.calendars.map(c => h("option", { value: c.entity, selected: c.entity === r.calendar || undefined }, c.name)));
+  box.replaceChildren(
+    cals.calendars.length
+      ? h("div", {}, ...cals.calendars.map(c => h("div", { class: "small" }, `📅 ${c.name} `,
+          h("span", { class: "muted" }, `${c.entity}${c.pushed ? " (pushed)" : ""}${c.now ? " · " + c.now : ""}`))))
+      : h("p", { class: "small muted" }, "No calendars yet. Add one in Home Assistant (Google Calendar, CalDAV, Local Calendar, ...), or push one: PUT /api/calendars/push/<name> or MQTT had/calendar/<name>."),
+    h("p", { class: "small muted", style: "margin-top:8px" }, "Put a calendar on a display like any entity. Rules show a sign while a matching event is on:"),
+    ...rules.map((r, i) => h("div", { class: "opts-row", style: "margin:3px 0" },
+      calSelect(r),
+      h("input", { placeholder: "title contains", value: r.match, style: "width:110px", oninput: e => { r.match = e.target.value; dirty(); } }),
+      h("select", { onchange: e => { r.style = e.target.value; dirty(); } },
+        ...Object.keys(cals.styles).map(s => h("option", { value: s, selected: s === r.style || undefined }, s.replace("_", " ")))),
+      h("input", { placeholder: "text: {title}, {until}", value: r.text.replace(/\n/g, " | "), style: "width:150px",
+        title: "Lines separated by |. {title} is the event's, {until} its end", oninput: e => { r.text = e.target.value.split(" | ").join("\n"); dirty(); } }),
+      h("select", { onchange: e => { r.layout = e.target.value; dirty(); } },
+        h("option", { value: "full", selected: r.layout === "full" || undefined }, "full"),
+        h("option", { value: "banner", selected: r.layout === "banner" || undefined }, "banner")),
+      h("button", { class: "icon", title: "Remove", onclick: () => { rules.splice(i, 1); dirty(); renderCalendars(); } }, "✕"))),
+    h("div", { class: "opts-row" },
+      h("button", { onclick: () => { rules.push({ calendar: cals.calendars[0]?.entity || "", match: "Recording", style: "on_air", title: "", text: "{title}\nuntil {until}", layout: "full" }); dirty(); renderCalendars(); } }, "+ Rule"),
+      saveBtn));
+}
+
 
 async function identify() {
   try { await api("POST", `/api/displays/${selected}/identify`); say("Look for the display showing its id."); }
@@ -1163,6 +1292,7 @@ function connectLive() {
       renderSceneList();
     } else if (m.t === "messages") {
       loadMessages();
+      loadSigns();
     } else if (m.t === "entity") {
       const isNew = !entities[m.entity.entity_id];
       entities[m.entity.entity_id] = m.entity;
@@ -1206,6 +1336,8 @@ async function loadEntities() {
   connectLive();
   loadRadio();
   loadMessages();
+  loadSigns();
+  loadCalendars();
   // Home Assistant can come and go (restarts, updates): keep the banner true,
   // and reload the entity list when it comes back.
   setInterval(async () => {

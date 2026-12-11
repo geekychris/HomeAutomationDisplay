@@ -64,6 +64,7 @@ static bool s_dimmed, s_swallow;
 static int s_applied = -1;
 
 void display_wake(void) { s_last_touch_us = esp_timer_get_time(); }
+int64_t display_last_touch_us(void) { return s_last_touch_us; }
 
 static void brightness(void)
 {

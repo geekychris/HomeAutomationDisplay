@@ -131,6 +131,11 @@ SWING = {"temperature": 1.5, "humidity": 6, "carbon_dioxide": 300, "volatile_org
          "power": 400, "battery": 2}
 FORECAST_CONDITIONS = ["sunny", "partlycloudy", "cloudy", "rainy", "partlycloudy", "pouring", "sunny"]
 
+# The mock family calendar's day: (hour, minute, minutes, title, location).
+MOCK_DAY = [(7, 30, 30, "School run", ""), (9, 0, 60, "Stand-up", "Kitchen table"),
+            (11, 0, 90, "Recording: podcast", "Studio"), (13, 0, 45, "Lunch with Sam", "Cafe"),
+            (15, 30, 60, "Piano lesson", ""), (18, 30, 60, "Dinner", ""), (20, 0, 120, "Film night", "Living room")]
+
 HEATER = "climate.house_heater"
 ROOM_TEMP = "sensor.living_room_temperature"
 OUTSIDE = "sensor.outdoor_temperature"
@@ -149,6 +154,7 @@ class MockBackend(Backend):
         extras = registry_extras()
         for entity_id, (state, attrs) in copy.deepcopy(HOUSE).items():
             self._set(entity_id, state, {**attrs, **extras.get(entity_id, {})})
+        self._set("calendar.family", "off", {"friendly_name": "Family"})
 
     async def start(self) -> None:
         if self._tick > 0:
@@ -285,6 +291,22 @@ class MockBackend(Backend):
                 tt, vv = made[len(made) - n + k]
                 made[len(made) - n + k] = (tt, vv + gap * (k + 1) / n)
         return made + out
+
+    async def calendar_events(self, entity_id: str, start: float, end: float) -> list[dict]:
+        """calendar.family: the same made-up day, every day."""
+        if entity_id != "calendar.family":
+            return []
+        out = []
+        day = datetime.fromtimestamp(start).astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+        while day.timestamp() < end:
+            for h, m, mins, title, loc in MOCK_DAY:
+                s = day + timedelta(hours=h, minutes=m)
+                out.append({"start": s.isoformat(), "end": (s + timedelta(minutes=mins)).isoformat(),
+                            "summary": title, "location": loc})
+            out.append({"start": day.date().isoformat(), "end": (day + timedelta(days=1)).date().isoformat(),
+                        "summary": "Bin day" if day.weekday() == 1 else "Gym class" if day.weekday() == 3 else "Dog walker"})
+            day += timedelta(days=1)
+        return out
 
     async def forecast(self, entity_id: str) -> list[dict]:
         e = self.get(entity_id)

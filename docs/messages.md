@@ -163,6 +163,65 @@ DELETE /api/messages?which=acked      remove the acknowledged ones (or which=all
 PUT    /api/messages/defaults         {"warning": {"seconds": 120}, ...}
 ```
 
+## Signs
+
+A sign is a big formatted notice, for example **QUIET · ON AIR · Recording
+until 15:30**. It stays on the displays while it's on. Signs need firmware
+0.10.0.
+
+- **Full screen** (`"layout": "full"`) covers the screen. A tap shrinks it to
+  a banner across the top, so the panel can still be used. After a minute
+  untouched it grows back.
+- **A banner** (`"layout": "banner"`) is only ever the strip.
+- **Popups and messages stay on top.** With several signs on, the newest
+  shows.
+- **The time frame:**
+  - `from` and `until` show and hide a sign by themselves. They take a time
+    of day (`"15:30"`: today, or tomorrow if already past), an ISO
+    date-time, or a Unix time.
+  - `minutes` is an alternative to `until`.
+  - With neither, the sign stays until it's cleared.
+  - The display also takes a sign down at its end time by its own clock, so
+    it goes on time even if the hub doesn't.
+
+A sign is a message with `"type": "sign"`. It goes through the same routes
+(the `had_message` event, MQTT `had/message`, a notify entity given JSON,
+`POST /api/messages`, and the admin page's **Signs** section, which has a
+preview):
+
+```json
+{"type": "sign", "id": "onair", "style": "on_air",
+ "text": "Recording in progress\nPlease keep it [yellow]quiet[/] until {until}",
+ "until": "15:30", "displays": ["Studio door"]}
+```
+
+| Field | |
+|---|---|
+| `style` | `on_air` (dark red, pulsing border, "ON AIR"), `quiet` ("QUIET PLEASE"), `info`, `warning`, `success`, `dark` |
+| `title` | the big top line; each style has one (empty for none) |
+| `text` | up to 4 lines, separated by `\n` |
+| `lines` | instead of `text`: `[{"text", "size", "colour", "align"}]`. `size` is small, body, medium, large or huge; `align` is left, center or right |
+| `layout` | `full` (default) or `banner` |
+| `from`, `until`, `minutes` | the time frame, as above |
+| `bg`, `fg`, `accent`, `pulse` | override the style's colours (a name or `#rrggbb`) and pulsing border |
+| `sound` | play once when it appears (default none) |
+| `id` | to replace it, or take it down |
+
+In the text:
+
+- `[red]words[/]` colours part of a line. Use a colour name (red, orange,
+  yellow, green, teal, blue, purple, pink, white, grey) or `[#rrggbb]`.
+- `{until}` and `{from}` become times like 15:30.
+
+**To take a sign down:** send `{"id": "onair", "clear": true}`, publish its
+id to `had/clear`, or use ✕ on the admin page.
+
+A sign doesn't go in the message list and needs no acknowledging, unless
+you give it `"list": true` or `"ack": true`.
+
+[Calendar rules](calendars.md#signs-from-a-calendar) can show a sign while
+a matching event is on.
+
 ## MQTT setup
 
 As a Home Assistant add-on, the hub uses the **Mosquitto broker** add-on by

@@ -7,6 +7,10 @@ In (anyone may publish):
     had/message/<display>   for one display (its id or name)
     had/ack                 acknowledge: a message id, or "all"
     had/clear               remove: a message id, "acked" or "all"
+    had/calendar/<name>     a calendar from outside Home Assistant: JSON, a list
+                            of events or {"name", "events"} (retained is fine:
+                            it is the calendar as it is now); an empty payload
+                            removes it
 
 Out:
     had/status                  online / offline (retained; the will)
@@ -138,7 +142,7 @@ class MqttBridge:
                     log.info("MQTT: %s", self.status)
                     wait = 5
                     await client.publish(f"{self.prefix}/status", "online", qos=1, retain=True)
-                    for t in ("message", "message/+", "ack", "clear"):
+                    for t in ("message", "message/+", "ack", "clear", "calendar/+"):
                         await client.subscribe(f"{self.prefix}/{t}", qos=1)
                     await self.announce()
                     self.publish_state()
@@ -180,6 +184,17 @@ class MqttBridge:
                 hub.ack_message(text or "all", by="mqtt")
             elif parts[1] == "clear" and len(parts) == 2 and not retained:
                 hub.clear_messages(text or "acked")
+            elif parts[1] == "calendar" and len(parts) == 3:
+                if not text:
+                    hub.calendars.remove_pushed("calendar.had_" + parts[2])
+                    hub.backend.feeds.drop_state("calendar.had_" + parts[2])
+                    return
+                try:
+                    data = json.loads(text)
+                except ValueError:
+                    raise ConfigError("a calendar is JSON") from None
+                eid = hub.pushed_calendar(parts[2], data)
+                log.info("MQTT: calendar %s, %d events", eid, len(hub.calendars.pushed[eid]["events"]))
         except ConfigError as err:
             log.warning("MQTT %s: %s", topic, err)
 

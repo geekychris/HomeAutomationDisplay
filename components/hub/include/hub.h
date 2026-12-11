@@ -38,7 +38,7 @@
 // numeric sensor as a history line or a dial; WEATHER is now plus a forecast;
 // MEDIA is a media player.
 typedef enum { HUB_LIGHT, HUB_SWITCH, HUB_SENSOR, HUB_CLIMATE, HUB_BUTTON,
-               HUB_GRAPH, HUB_GAUGE, HUB_WEATHER, HUB_MEDIA } hub_kind_t;
+               HUB_GRAPH, HUB_GAUGE, HUB_WEATHER, HUB_MEDIA, HUB_CALENDAR } hub_kind_t;
 
 // What the newer tiles carry beyond the state every tile has. Each such tile
 // gets one of these (hub_layout_t.extra) at layout time.
@@ -81,7 +81,8 @@ typedef struct {
     hub_icon_t icon;
     uint8_t    page;
     bool       dimmable;            // light: has a level slider
-    uint8_t    span;                // columns: 1, or 2 for a wide tile
+    uint8_t    span;                // columns: 1, or 2 for a wide tile; 4: the whole page (calendar)
+    uint8_t    days;                // calendar: days shown (1: today)
     int8_t     extra;               // index into hub_layout_t.extra, or -1
     uint8_t    tool;                // hub_tool_t: a button that opens a tool
     // Live state. seq goes up with every change.
@@ -171,6 +172,50 @@ bool hub_take_popup(hub_popup_t *p);                // a new popup, oldest first
 bool hub_take_unpop(char *id, size_t n);            // a popup acknowledged elsewhere: close it
 bool hub_msg_ack(const char *id);                   // acknowledge (everywhere); false if offline
 bool hub_msg_remove(const char *id);                // remove (everywhere); "acked": the acknowledged ones
+
+// Calendars (protocol 5): each calendar tile's events, today on, by its
+// entity. hub_cal_events() copies them (oldest first) and the calendars'
+// names; hub_cal_seq() goes up whenever any changes.
+#if CONFIG_IDF_TARGET_ESP32P4
+#define HUB_MAX_CALS   4
+#define HUB_CAL_EVENTS 24
+#else
+#define HUB_MAX_CALS   2
+#define HUB_CAL_EVENTS 12
+#endif
+typedef struct {
+    uint32_t s, e;                  // start, end (Unix time)
+    char     t[48];                 // title
+    char     loc[32];
+    uint8_t  c;                     // which of the tile's calendars (its colour)
+    bool     allday;
+} hub_event_t;
+int  hub_cal_events(const char *entity, hub_event_t *out, int max, char names[4][24]);
+uint32_t hub_cal_seq(void);
+
+// Signs (protocol 5): big formatted notices ("ON AIR") the hub says are on
+// now, oldest first; the display shows the last. Lines: text with [#rrggbb]
+// ... [/] colour marks, size 0 small .. 4 huge, align 0 left 1 centre 2 right.
+#define HUB_MAX_SIGNS 4
+typedef struct {
+    char     t[64];
+    uint8_t  z, a;
+    int32_t  c;                     // colour, or -1 for the sign's text colour
+} hub_sign_line_t;
+typedef struct {
+    char     id[24];
+    char     title[32];
+    hub_sign_line_t ln[4];
+    uint8_t  nln;
+    bool     banner;                // a strip at the top, not the whole screen
+    bool     pulse;
+    uint32_t bg, fg, ac;
+    uint32_t end;                   // Unix time it ends (0: until cleared)
+    char     snd[12];
+    int      vol;
+} hub_sign_t;
+int  hub_signs(hub_sign_t *out, int max);
+uint32_t hub_signs_seq(void);
 
 // The speaker, on boards with one (board_has_audio()).
 #define HUB_MAX_RADIO 8

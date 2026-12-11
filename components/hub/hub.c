@@ -27,8 +27,8 @@ static const char *TAG = "hub";
 
 void hub_web_start(void);         // hub_web.c
 
-#define PROTO        4           // 2: graph, gauge, weather and media tiles, wide tiles; 3: calc tiles, alerts;
-                                    // 4: messages
+#define PROTO        5           // 2: graph, gauge, weather and media tiles, wide tiles; 3: calc tiles, alerts;
+                                    // 4: messages; 5: calendars, signs
 #define MAX_MSG      8192           // a full layout is ~3 KB
 #define REDISCOVER_S 30             // offline this long: ask mDNS again (the hub may have moved)
 
@@ -157,9 +157,12 @@ static float num_or(const cJSON *j, float dflt)
 
 static void on_screen(const cJSON *j);
 
+static void cal_forget(void);
+
 static void on_layout(const cJSON *m)
 {
     hub_lock();
+    cal_forget();                       // the hub sends each calendar tile's events again
     hub_layout_t *L = &s_layout;
     const uint32_t gen = L->gen + 1;
     memset(L, 0, sizeof(*L));
@@ -189,6 +192,7 @@ static void on_layout(const cJSON *m)
             else if (!strcmp(k, "speaker")) T->kind = HUB_BUTTON;
             else if (!strcmp(k, "clock"))   T->kind = HUB_BUTTON;
             else if (!strcmp(k, "messages")) T->kind = HUB_BUTTON;
+            else if (!strcmp(k, "calendar")) T->kind = HUB_CALENDAR;
             else continue;              // a kind this firmware does not know: skip it
             T->tool = !strcmp(k, "calc") ? HUB_TOOL_CALC : !strcmp(k, "speaker") ? HUB_TOOL_SPEAKER
                     : !strcmp(k, "clock") ? HUB_TOOL_CLOCK : !strcmp(k, "messages") ? HUB_TOOL_MSGS
@@ -213,7 +217,9 @@ static void on_layout(const cJSON *m)
                     T->kind = HUB_SENSOR;
                 }
             }
-            T->span = num_or(cJSON_GetObjectItem(t, "w"), 1) >= 2 ? 2 : 1;
+            const float w = num_or(cJSON_GetObjectItem(t, "w"), 1);
+            T->span = w >= 4 && T->kind == HUB_CALENDAR ? 4 : w >= 2 ? 2 : 1;
+            T->days = (uint8_t)num_or(cJSON_GetObjectItem(t, "d"), 1);
             if (T->kind == HUB_CLIMATE) T->span = 2;    // older hubs do not say
             const char *ic = cJSON_GetStringValue(cJSON_GetObjectItem(t, "ic"));
             T->icon = !ic ? HUB_IC_POWER : !strcmp(ic, "fan") ? HUB_IC_FAN : !strcmp(ic, "cover") ? HUB_IC_COVER
@@ -613,6 +619,133 @@ bool hub_msg_remove(const char *id)
     return true;
 }
 
+// ---------------------------------------------------------------- calendars and signs
+
+typedef struct {
+    char        e[HUB_ENTITY_LEN];
+    char        names[4][24];
+    hub_event_t ev[HUB_CAL_EVENTS];
+    int         n;
+} cal_t;
+typedef struct {
+    cal_t      cal[HUB_MAX_CALS];
+    int        ncal;
+    uint32_t   seq;
+    hub_sign_t sign[HUB_MAX_SIGNS];
+    int        nsign;
+    uint32_t   sseq;
+} calsigns_t;
+static calsigns_t *s_cs;
+
+static uint32_t u32_of(const cJSON *j, uint32_t dflt)
+{
+    return cJSON_IsNumber(j) ? (uint32_t)j->valuedouble : dflt;
+}
+
+static void on_cal(const cJSON *m)
+{
+    const char *e = cJSON_GetStringValue(cJSON_GetObjectItem(m, "e"));
+    if (!s_cs || !e) return;
+    hub_lock();
+    int k = 0;
+    while (k < s_cs->ncal && strcmp(s_cs->cal[k].e, e)) k++;
+    if (k == HUB_MAX_CALS) k = 0;                   // more calendar tiles than room: the first gives way
+    if (k == s_cs->ncal) s_cs->ncal++;
+    cal_t *C = &s_cs->cal[k];
+    memset(C, 0, sizeof(*C));
+    snprintf(C->e, sizeof(C->e), "%s", e);
+    int i = 0;
+    const cJSON *j;
+    cJSON_ArrayForEach(j, cJSON_GetObjectItem(m, "cn")) {
+        if (i >= 4) break;
+        copy_str(C->names[i++], 24, j);
+    }
+    cJSON_ArrayForEach(j, cJSON_GetObjectItem(m, "l")) {
+        if (C->n >= HUB_CAL_EVENTS) break;
+        hub_event_t *E = &C->ev[C->n++];
+        E->s = u32_of(cJSON_GetObjectItem(j, "s"), 0);
+        E->e = u32_of(cJSON_GetObjectItem(j, "e"), E->s);
+        copy_str(E->t, sizeof(E->t), cJSON_GetObjectItem(j, "t"));
+        copy_str(E->loc, sizeof(E->loc), cJSON_GetObjectItem(j, "l"));
+        E->c = (uint8_t)num_or(cJSON_GetObjectItem(j, "c"), 0) & 3;
+        E->allday = num_or(cJSON_GetObjectItem(j, "a"), 0) != 0;
+    }
+    s_cs->seq++;
+    hub_unlock();
+}
+
+int hub_cal_events(const char *entity, hub_event_t *out, int max, char names[4][24])
+{
+    if (!s_cs) return -1;
+    int n = -1;
+    hub_lock();
+    for (int k = 0; k < s_cs->ncal; k++) {
+        if (strcmp(s_cs->cal[k].e, entity)) continue;
+        n = s_cs->cal[k].n < max ? s_cs->cal[k].n : max;
+        memcpy(out, s_cs->cal[k].ev, sizeof(hub_event_t) * n);
+        if (names) memcpy(names, s_cs->cal[k].names, sizeof(s_cs->cal[k].names));
+    }
+    hub_unlock();
+    return n;                                       // -1: nothing received yet
+}
+
+uint32_t hub_cal_seq(void) { return s_cs ? s_cs->seq : 0; }
+
+// With the lock held.
+static void cal_forget(void)
+{
+    if (!s_cs) return;
+    s_cs->ncal = 0;
+    s_cs->seq++;
+}
+
+static void on_signs(const cJSON *m)
+{
+    if (!s_cs) return;
+    hub_lock();
+    s_cs->nsign = 0;
+    const cJSON *j;
+    cJSON_ArrayForEach(j, cJSON_GetObjectItem(m, "l")) {
+        if (s_cs->nsign >= HUB_MAX_SIGNS) break;
+        hub_sign_t *S = &s_cs->sign[s_cs->nsign++];
+        memset(S, 0, sizeof(*S));
+        copy_str(S->id, sizeof(S->id), cJSON_GetObjectItem(j, "id"));
+        copy_str(S->title, sizeof(S->title), cJSON_GetObjectItem(j, "ttl"));
+        copy_str(S->snd, sizeof(S->snd), cJSON_GetObjectItem(j, "snd"));
+        S->banner = num_or(cJSON_GetObjectItem(j, "lay"), 0) == 1;
+        S->pulse = num_or(cJSON_GetObjectItem(j, "pl"), 0) != 0;
+        S->bg = u32_of(cJSON_GetObjectItem(j, "bg"), 0x111315);
+        S->fg = u32_of(cJSON_GetObjectItem(j, "fg"), 0xffffff);
+        S->ac = u32_of(cJSON_GetObjectItem(j, "ac"), 0x9e9e9e);
+        S->end = u32_of(cJSON_GetObjectItem(j, "end"), 0);
+        S->vol = (int)num_or(cJSON_GetObjectItem(j, "vol"), 100);
+        const cJSON *l;
+        cJSON_ArrayForEach(l, cJSON_GetObjectItem(j, "ln")) {
+            if (S->nln >= 4) break;
+            hub_sign_line_t *L = &S->ln[S->nln++];
+            copy_str(L->t, sizeof(L->t), cJSON_GetObjectItem(l, "t"));
+            L->z = (uint8_t)num_or(cJSON_GetObjectItem(l, "z"), 2);
+            L->a = (uint8_t)num_or(cJSON_GetObjectItem(l, "a"), 1);
+            const cJSON *c = cJSON_GetObjectItem(l, "c");
+            L->c = cJSON_IsNumber(c) ? (int32_t)c->valuedouble : -1;
+        }
+    }
+    s_cs->sseq++;
+    hub_unlock();
+}
+
+int hub_signs(hub_sign_t *out, int max)
+{
+    if (!s_cs) return 0;
+    hub_lock();
+    const int n = s_cs->nsign < max ? s_cs->nsign : max;
+    memcpy(out, s_cs->sign, sizeof(hub_sign_t) * n);
+    hub_unlock();
+    return n;
+}
+
+uint32_t hub_signs_seq(void) { return s_cs ? s_cs->sseq : 0; }
+
 // The hub offers firmware: fetch it from the hub we are connected to.
 static void on_ota(const cJSON *m)
 {
@@ -658,6 +791,10 @@ static void on_message(const char *text)
         on_ota(m);
     } else if (!strcmp(t, "alert")) {
         on_alert(m);
+    } else if (!strcmp(t, "cal")) {
+        on_cal(m);
+    } else if (!strcmp(t, "signs")) {
+        on_signs(m);
     } else if (!strcmp(t, "msgs")) {
         on_msgs(m);
     } else if (!strcmp(t, "pop")) {
@@ -731,6 +868,14 @@ static void on_ws(void *arg, esp_event_base_t base, int32_t id, void *data)
     case WEBSOCKET_EVENT_CONNECTED:
         ESP_LOGI(TAG, "connected to %s", s_url);
         s_status = HUB_CONNECTING;      // ONLINE once the layout arrives
+        // Signs belong to the hub that sent them: a hub of protocol 5 sends
+        // its own straight after the layout, an older one never would.
+        if (s_cs) {
+            hub_lock();
+            s_cs->nsign = 0;
+            s_cs->sseq++;
+            hub_unlock();
+        }
         send_hello();
         break;
     case WEBSOCKET_EVENT_DISCONNECTED:
@@ -993,9 +1138,12 @@ esp_err_t hub_start(void)
     s_layout_p = heap_caps_calloc(1, sizeof(hub_layout_t), MALLOC_CAP_SPIRAM);
     if (!s_layout_p) return ESP_ERR_NO_MEM;
     s_msgs = heap_caps_calloc(1, sizeof(msgs_t), MALLOC_CAP_SPIRAM);
+    s_cs = heap_caps_calloc(1, sizeof(calsigns_t), MALLOC_CAP_SPIRAM);
 #else
     s_msgs = calloc(1, sizeof(msgs_t));
+    s_cs = calloc(1, sizeof(calsigns_t));
 #endif
+    if (!s_cs) ESP_LOGW(TAG, "no memory for calendars and signs");
     if (!s_msgs) ESP_LOGW(TAG, "no memory for messages: the list stays empty");
     lock_handle();
     ESP_LOGI(TAG, "display id %s (last start: %s)", s_id, ota_reset_reason());

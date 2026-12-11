@@ -81,6 +81,15 @@ the Display Hub notify entities, the `had_message` event, or MQTT
 (`had/message`). Someone acknowledging fires `had_message_ack`. See
 docs/messages.md in the repository.
 
+## Calendars and signs
+
+Put any `calendar.*` entity on a display: now and next, the day's list, or
+a whole page. Calendars from outside Home Assistant can be pushed to the
+hub over MQTT (`had/calendar/<name>`). Signs ("QUIET · ON AIR") are
+messages with `"type": "sign"`, full screen or a banner, with a time frame;
+calendar rules can show one while a matching event is on. See
+docs/calendars.md and docs/messages.md in the repository.
+
 ## Firmware updates
 
 Displays on firmware 0.7.0 or later update over WiFi from the hub; earlier

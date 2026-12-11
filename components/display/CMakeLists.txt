@@ -1,3 +1,3 @@
-idf_component_register(SRCS "display.c" "dashboard.c" "wifi_setup.c" "ui.c" "calc.c" "speaker.c" "clock.c" "messages.c" INCLUDE_DIRS "include"
+idf_component_register(SRCS "display.c" "dashboard.c" "wifi_setup.c" "ui.c" "calc.c" "speaker.c" "clock.c" "messages.c" "calendar.c" "signs.c" INCLUDE_DIRS "include"
                        REQUIRES lvgl__lvgl
                        PRIV_REQUIRES esp_driver_gpio nvs_flash netcfg hub board espressif__esp_lvgl_port)

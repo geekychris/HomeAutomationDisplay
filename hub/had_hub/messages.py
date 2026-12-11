@@ -145,19 +145,25 @@ class Messages:
         self._save()
         return self.defaults
 
-    def add(self, data: dict, source: str = "api") -> dict:
+    def add(self, data: dict, source: str = "api", tz=None) -> dict:
         """A new message (or a replacement for one with the same id), with the
-        severity's defaults filled in. Raises ConfigError."""
+        severity's defaults filled in. A sign (type "sign") has its own
+        defaults: no popup, not in the list, no sound. Raises ConfigError."""
         if not isinstance(data, dict):
             raise ConfigError("a message must be an object")
+        kind = str(data.get("type") or "message").lower()
+        if kind not in ("message", "sign"):
+            raise ConfigError("type must be message or sign")
         text = data.get("text", data.get("message"))
         title = data.get("title")
-        if not text and not title:
+        if not text and not title and kind == "message":
             raise ConfigError("a message needs text or a title")
         sv = str(data.get("severity") or "info").lower()
         if sv not in SEVERITIES:
             raise ConfigError(f"severity must be one of {', '.join(SEVERITIES)}")
         d = self.defaults[sv]
+        if kind == "sign":
+            d = {"popup": False, "seconds": 0, "ack": False, "list": False, "sound": "none"}
         mid = data.get("id")
         if mid is None or mid == "":
             mid = secrets.token_hex(4)
@@ -178,8 +184,14 @@ class Messages:
             raise ConfigError("displays must be a name, an id or a list of them")
         now = time.time()
         expires = data.get("expires")
+        sign = sign_fields(data, now, tz) if kind == "sign" else None
+        if sign:
+            title = title or sign["sign_title"]
+            if not title and not text and not sign["lines"]:
+                raise ConfigError("a sign needs a title or some text")
         m = {
             "id": mid,
+            "type": kind,
             "title": _clip(title, MAX_TITLE),
             "text": _clip(text, MAX_TEXT),
             "severity": sv,
@@ -197,6 +209,10 @@ class Messages:
             "acked": None,
             "acked_by": None,
         }
+        if sign:
+            m.update(sign)
+            if sign["ends"] and not m["expires"]:
+                m["expires"] = sign["ends"]          # gone from the store when it ends
         self.items.pop(mid, None)                   # a replacement goes to the end, unacknowledged
         self.items[mid] = m
         while len(self.items) > MAX_KEEP:
@@ -245,3 +261,147 @@ class Messages:
     def all(self) -> list[dict]:
         """Newest first."""
         return list(reversed(self.items.values()))
+
+
+# ---------------------------------------------------------------- signs
+#
+# A sign is a message of type "sign": a big formatted notice ("QUIET - ON
+# AIR") that stays while it is on, full screen or as a banner, from `from`
+# until `until` (or until cleared). It is not in the list and needs no
+# acknowledging, unless asked.
+
+STYLES = {
+    "on_air":  {"bg": "#7a0b0b", "fg": "#ffffff", "accent": "#ff3b30", "pulse": True,  "title": "ON AIR"},
+    "quiet":   {"bg": "#1a237e", "fg": "#ffffff", "accent": "#8c9eff", "pulse": False, "title": "QUIET PLEASE"},
+    "info":    {"bg": "#0d3c78", "fg": "#ffffff", "accent": "#64b5f6", "pulse": False, "title": ""},
+    "warning": {"bg": "#8a4b00", "fg": "#ffffff", "accent": "#ffb74d", "pulse": False, "title": ""},
+    "success": {"bg": "#1b5e20", "fg": "#ffffff", "accent": "#81c784", "pulse": False, "title": ""},
+    "dark":    {"bg": "#111315", "fg": "#ffffff", "accent": "#9e9e9e", "pulse": False, "title": ""},
+}
+COLOURS = {"red": "#ff3b30", "orange": "#ff9500", "yellow": "#ffcc00", "green": "#34c759", "teal": "#30b0c7",
+           "blue": "#0a84ff", "purple": "#bf5af2", "pink": "#ff2d55", "white": "#ffffff", "grey": "#9e9e9e",
+           "gray": "#9e9e9e", "black": "#000000"}
+SIZES = {"small": 0, "s": 0, "body": 1, "normal": 1, "m": 2, "medium": 2, "large": 3, "l": 3, "big": 3,
+         "huge": 4, "xl": 4}
+MAX_LINES = 4
+MAX_LINE = 63
+HEX = re.compile(r"^#?[0-9a-fA-F]{6}$")
+CLOCK = re.compile(r"^(\d{1,2}):(\d\d)$")
+
+
+def colour(v, name: str) -> str:
+    v = str(v).strip().lower()
+    v = COLOURS.get(v, v)
+    if not HEX.match(v):
+        raise ConfigError(f"{name}: a colour is a name ({', '.join(sorted(COLOURS))}) or #rrggbb")
+    return "#" + v.lstrip("#")
+
+
+def markup(text: str) -> str:
+    """[red]word[/] -> [#ff3b30]word[/]: the displays know only #rrggbb."""
+    def sub(m):
+        try:
+            return "[" + colour(m.group(1), "text") + "]"
+        except ConfigError:
+            return m.group(0)
+    return re.sub(r"\[([#a-zA-Z0-9]+)\]", sub, text)
+
+
+def when(v, now: float, tz, roll: bool) -> float:
+    """A time: "15:30" (today; tomorrow if roll and already past), an ISO
+    date-time, or a Unix time."""
+    import datetime as dt
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v)
+    s = str(v).strip()
+    m = CLOCK.match(s)
+    if m:
+        h, mi = int(m.group(1)), int(m.group(2))
+        if h > 23 or mi > 59:
+            raise ConfigError(f"{s} is not a time of day")
+        d = dt.datetime.fromtimestamp(now, tz).replace(hour=h, minute=mi, second=0, microsecond=0)
+        t = d.timestamp()
+        return t + 86400 if roll and t <= now else t
+    try:
+        d = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        raise ConfigError(f"{s!r}: give a time as 15:30, 2026-12-10T15:30 or a Unix time") from None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=tz)
+    return d.timestamp()
+
+
+def clock_text(t: float | None, tz, now: float | None = None) -> str:
+    """15:30 today, else Fri 15:30."""
+    import datetime as dt
+    if not t:
+        return ""
+    d = dt.datetime.fromtimestamp(t, tz)
+    today = dt.datetime.fromtimestamp(now or time.time(), tz).date()
+    hm = d.strftime("%H:%M")
+    return hm if d.date() == today else d.strftime("%a ") + hm
+
+
+def sign_fields(data: dict, now: float, tz) -> dict:
+    """The parts of a sign beyond a message's: style, colours, lines, layout
+    and its time frame."""
+    style = str(data.get("style") or "info").lower()
+    if style not in STYLES:
+        raise ConfigError(f"style must be one of {', '.join(STYLES)}")
+    st = STYLES[style]
+    layout = str(data.get("layout") or "full").lower()
+    if layout not in ("full", "banner"):
+        raise ConfigError("layout must be full or banner")
+    starts = when(data["from"], now, tz, roll=False) if data.get("from") not in (None, "") else now
+    ends = None
+    if data.get("until") not in (None, ""):
+        ends = when(data["until"], max(now, starts), tz, roll=True)
+    elif data.get("minutes") not in (None, ""):
+        ends = starts + _int(data["minutes"], "minutes", 1, 7 * 24 * 60) * 60
+    if ends is not None and ends <= starts:
+        raise ConfigError("until must be after from")
+    subs = {"until": clock_text(ends, tz, now), "from": clock_text(starts, tz, now)}
+
+    def fill(s: str) -> str:
+        for k, v in subs.items():
+            s = s.replace("{" + k + "}", v)
+        return s
+    lines = data.get("lines")
+    if lines is None:
+        text = data.get("text", data.get("message")) or ""
+        lines = str(text).split("\n") if text else []
+    if not isinstance(lines, list):
+        raise ConfigError("lines must be a list")
+    out = []
+    for i, ln in enumerate(lines[:MAX_LINES]):
+        if isinstance(ln, str):
+            ln = {"text": ln}
+        if not isinstance(ln, dict):
+            raise ConfigError("each line is text or {text, size, colour, align}")
+        size = str(ln.get("size") or ("large" if i == 0 and not (data.get("title") or st["title"]) else "medium")).lower()
+        if size not in SIZES:
+            raise ConfigError(f"size must be one of small, body, medium, large, huge")
+        align = str(ln.get("align") or "center").lower()
+        if align not in ("left", "center", "right"):
+            raise ConfigError("align must be left, center or right")
+        c = ln.get("colour", ln.get("color"))
+        t = markup(fill(str(ln.get("text") or "")))
+        if len(t) > MAX_LINE:
+            t = t[: MAX_LINE - 1] + "…"
+        out.append({"text": t, "size": SIZES[size], "align": align, "colour": colour(c, "line colour") if c else None})
+    title = data.get("title")
+    title = st["title"] if title is None else title
+    return {
+        "style": style, "layout": layout,
+        "sign_title": _clip(fill(str(title or "")), MAX_TITLE),
+        "lines": out,
+        "bg": colour(data.get("bg") or st["bg"], "bg"),
+        "fg": colour(data.get("fg") or st["fg"], "fg"),
+        "accent": colour(data.get("accent") or st["accent"], "accent"),
+        "pulse": _bool(data.get("pulse", st["pulse"]), "pulse"),
+        "starts": starts, "ends": ends,
+    }
+
+
+def active_sign(m: dict, now: float) -> bool:
+    return m.get("type") == "sign" and m["starts"] <= now and (not m["ends"] or now < m["ends"])
