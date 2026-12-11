@@ -215,7 +215,7 @@ def validate_radio(stations) -> list[dict]:
     if not isinstance(stations, list):
         raise ConfigError("stations must be a list")
     out = []
-    for st in stations[:8]:
+    for st in stations[:16]:            # the displays hold 16 (HUB_MAX_RADIO)
         name = str((st or {}).get("name") or "").strip()[:23]
         url = str((st or {}).get("url") or "").strip()
         if not url.startswith(("http://", "https://")):

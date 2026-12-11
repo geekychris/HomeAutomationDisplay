@@ -50,7 +50,7 @@ PUBLIC_PATHS = {"/ws", "/virtual"}
 PUBLIC_PREFIXES = ("/static/", "/fw/", "/audio/", "/stream/")
 # The radio: streams converted for displays (ffmpeg), mono 32 kHz.
 STREAM_RATE = 32000
-MAX_RADIO = 8
+MAX_RADIO = 16
 # Messages (docs/messages.md): how many a display's list holds, and how
 # many unacknowledged popups it gets again when it reconnects.
 MSGS_TO_DISPLAY = 20

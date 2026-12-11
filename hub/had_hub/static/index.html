@@ -508,7 +508,7 @@ function renderAudio() {
       } }, "▶") : null,
       h("button", { class: "icon", title: "Remove", onclick: () => { stations.splice(i, 1); markDirty(); renderAudio(); } }, "✕"))),
     h("div", { class: "opts-row" },
-      h("button", { disabled: stations.length >= 8, onclick: () => { stations.push({ name: "", url: "" }); markDirty(); renderAudio(); } }, "+ Station"),
+      h("button", { disabled: stations.length >= 16, onclick: () => { stations.push({ name: "", url: "" }); markDirty(); renderAudio(); } }, "+ Station"),
       saveSt,
       speakers.length ? h("span", { class: "small muted" }, "▶ plays on ", tryOn, " ",
         h("button", { class: "linkish", onclick: () => api("POST", "/api/stop", { display: tryOn.value }) }, "stop")) : null),
