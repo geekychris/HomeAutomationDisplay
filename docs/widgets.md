@@ -88,6 +88,10 @@ with a speaker only) has the volume, test sounds and the radio; the clock
 tile has timers, alarms and a stopwatch, and shows what is running. See
 [alerts.md](alerts.md).
 
+`tool.signs` (firmware 0.10.1) shows the sign that is on, and opens a
+panel to show a hidden one again, hide or end it, or start an ON AIR or
+QUIET sign. See [messages.md](messages.md#signs).
+
 `tool.messages` (firmware 0.9.0) is the list of messages sent to the
 display, by severity, to scroll through and acknowledge; the tile shows how
 many are waiting. See [messages.md](messages.md).

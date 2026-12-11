@@ -194,6 +194,7 @@ static const char *icon_symbol(hub_icon_t ic)
     case HUB_IC_SPEAKER: return LV_SYMBOL_AUDIO;
     case HUB_IC_CLOCK: return LV_SYMBOL_BELL;
     case HUB_IC_MSG:   return LV_SYMBOL_LIST;
+    case HUB_IC_SIGN:  return LV_SYMBOL_EYE_OPEN;
     default:           return LV_SYMBOL_POWER;
     }
 }
@@ -310,6 +311,7 @@ static void on_tool(lv_event_t *e)
     else if (u->tool == HUB_TOOL_SPEAKER) speaker_open();
     else if (u->tool == HUB_TOOL_CLOCK) clock_open();
     else if (u->tool == HUB_TOOL_MSGS) messages_open();
+    else if (u->tool == HUB_TOOL_SIGNS) signs_open();
 }
 
 static void on_calendar(lv_event_t *e)
@@ -564,9 +566,10 @@ static void update(ui_tile_t *u, const hub_tile_t *t, const hub_extra_t *X)
             char st[32] = "";
             if (u->tool == HUB_TOOL_SPEAKER) snprintf(st, sizeof(st), "%s", hub_radio_playing());
             else if (u->tool == HUB_TOOL_CLOCK) clock_status(st, sizeof(st));
-            else if (u->tool == HUB_TOOL_MSGS) {
+            else if (u->tool == HUB_TOOL_MSGS || u->tool == HUB_TOOL_SIGNS) {
                 uint32_t c;
-                messages_status(st, sizeof(st), &c);
+                if (u->tool == HUB_TOOL_MSGS) messages_status(st, sizeof(st), &c);
+                else signs_status(st, sizeof(st), &c);
                 if (c) lv_obj_set_style_text_color(u->sub, lv_color_hex(c), 0);
                 else lv_obj_remove_local_style_prop(u->sub, LV_STYLE_TEXT_COLOR, 0);
             }

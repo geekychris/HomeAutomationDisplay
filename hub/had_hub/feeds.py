@@ -10,6 +10,7 @@ or red), a graph (the price over the last day or week) or a gauge.
     tool.speaker    volume, test sounds and the radio (displays with a speaker)
     tool.clock      timers, alarms and a stopwatch
     tool.messages   the messages list, with severities (firmware 0.9.0)
+    tool.signs      the signs on now (show, hide here, end) and quick starts (0.10.1)
 
 The symbols come from the add-on's options (`stocks`, `currencies`) or the
 command line. Prices come from Yahoo Finance's chart API, which needs no
@@ -34,7 +35,7 @@ POLL_S = 5 * 60
 FEED_DOMAINS = {"stock", "fx", "tool"}
 # Always there: tiles that open something on the display rather than act.
 TOOLS = {"tool.calculator": "Calculator", "tool.speaker": "Speaker", "tool.clock": "Clock",
-         "tool.messages": "Messages"}
+         "tool.messages": "Messages", "tool.signs": "Signs"}
 STOCK = re.compile(r"^[A-Z0-9.\-^]{1,12}$")
 CURRENCY = re.compile(r"^([A-Z]{3})[/ _-]?([A-Z]{3})$")
 

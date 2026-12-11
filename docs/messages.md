@@ -213,8 +213,21 @@ In the text:
   yellow, green, teal, blue, purple, pink, white, grey) or `[#rrggbb]`.
 - `{until}` and `{from}` become times like 15:30.
 
-**To take a sign down:** send `{"id": "onair", "clear": true}`, publish its
-id to `had/clear`, or use ✕ on the admin page.
+**On a display:**
+
+- **Hide** on the banner hides the sign on that display only. It stays on
+  the others, and ends at its own time.
+- **End** takes it down on every display. Tap it twice: the first tap asks
+  "End for all?".
+- **A Signs tile** (`tool.signs`, firmware 0.10.1) shows the sign that's
+  on, or "· hidden". Tap it for:
+  - every sign on now, each with **Show** (brings a hidden one back),
+    **Hide** and **End**;
+  - quick starts: **On air** for 30 minutes, 1 hour or until ended, and
+    **Quiet** for 30 minutes or 1 hour. These go to every display.
+
+**Elsewhere:** send `{"id": "onair", "clear": true}`, publish its id to
+`had/clear`, or use ✕ on the admin page.
 
 A sign doesn't go in the message list and needs no acknowledging, unless
 you give it `"list": true` or `"ack": true`.

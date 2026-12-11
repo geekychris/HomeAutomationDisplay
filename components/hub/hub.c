@@ -27,8 +27,8 @@ static const char *TAG = "hub";
 
 void hub_web_start(void);         // hub_web.c
 
-#define PROTO        5           // 2: graph, gauge, weather and media tiles, wide tiles; 3: calc tiles, alerts;
-                                    // 4: messages; 5: calendars, signs
+#define PROTO        6           // 2: graph, gauge, weather and media tiles, wide tiles; 3: calc tiles, alerts;
+                                    // 4: messages; 5: calendars, signs; 6: signs tiles
 #define MAX_MSG      8192           // a full layout is ~3 KB
 #define REDISCOVER_S 30             // offline this long: ask mDNS again (the hub may have moved)
 
@@ -193,10 +193,11 @@ static void on_layout(const cJSON *m)
             else if (!strcmp(k, "clock"))   T->kind = HUB_BUTTON;
             else if (!strcmp(k, "messages")) T->kind = HUB_BUTTON;
             else if (!strcmp(k, "calendar")) T->kind = HUB_CALENDAR;
+            else if (!strcmp(k, "signs"))    T->kind = HUB_BUTTON;
             else continue;              // a kind this firmware does not know: skip it
             T->tool = !strcmp(k, "calc") ? HUB_TOOL_CALC : !strcmp(k, "speaker") ? HUB_TOOL_SPEAKER
                     : !strcmp(k, "clock") ? HUB_TOOL_CLOCK : !strcmp(k, "messages") ? HUB_TOOL_MSGS
-                    : HUB_TOOL_NONE;
+                    : !strcmp(k, "signs") ? HUB_TOOL_SIGNS : HUB_TOOL_NONE;
             T->extra = -1;
             if (T->kind >= HUB_GRAPH && T->kind <= HUB_MEDIA) {
                 // The newer tiles keep more than the state: give them a slot,
@@ -229,6 +230,7 @@ static void on_layout(const cJSON *m)
             if (T->tool == HUB_TOOL_SPEAKER) T->icon = HUB_IC_SPEAKER;
             if (T->tool == HUB_TOOL_CLOCK) T->icon = HUB_IC_CLOCK;
             if (T->tool == HUB_TOOL_MSGS) T->icon = HUB_IC_MSG;
+            if (T->tool == HUB_TOOL_SIGNS) T->icon = HUB_IC_SIGN;
             copy_str(T->entity, sizeof(T->entity), cJSON_GetObjectItem(t, "e"));
             copy_str(T->name, sizeof(T->name), cJSON_GetObjectItem(t, "n"));
             T->dimmable = cJSON_IsTrue(cJSON_GetObjectItem(t, "dim"));
@@ -745,6 +747,13 @@ int hub_signs(hub_sign_t *out, int max)
 }
 
 uint32_t hub_signs_seq(void) { return s_cs ? s_cs->sseq : 0; }
+
+bool hub_sign_start(const char *style, int minutes)
+{
+    char buf[96];
+    const int n = snprintf(buf, sizeof(buf), "{\"t\":\"sign\",\"style\":\"%.20s\",\"minutes\":%d}", style, minutes);
+    return hub_send_raw(buf, n);
+}
 
 // The hub offers firmware: fetch it from the hub we are connected to.
 static void on_ota(const cJSON *m)
