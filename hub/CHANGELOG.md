@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.11.0
+
+- **Ready-made signs:** on air, on a call, trying to focus, grumpy (do not
+  enter), do not disturb, in a meeting, quiet please, back soon, welcome.
+  - New styles for a call, focus and grumpy.
+  - A Signs tile's panel lists them: pick one, then 15 min, 30 min, 1 h,
+    2 h or until ended.
+  - From Home Assistant: `{"preset": "call", "minutes": 45}`.
+  - The admin page fills its form from them, and edits the list (add,
+    change, remove, reset).
+- A sign with no end time leaves out lines that mention `{until}`.
+
 ## 0.10.1
 
 - **Signs can be hidden and ended on a display.**

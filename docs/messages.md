@@ -197,7 +197,8 @@ preview):
 
 | Field | |
 |---|---|
-| `style` | `on_air` (dark red, pulsing border, "ON AIR"), `quiet` ("QUIET PLEASE"), `info`, `warning`, `success`, `dark` |
+| `preset` | a [ready-made sign](#ready-made-signs)'s key; it fills in what isn't given |
+| `style` | `on_air` (dark red, pulsing border, "ON AIR"), `quiet` ("QUIET PLEASE"), `call`, `focus`, `grumpy`, `info`, `warning`, `success`, `dark` |
 | `title` | the big top line; each style has one (empty for none) |
 | `text` | up to 4 lines, separated by `\n` |
 | `lines` | instead of `text`: `[{"text", "size", "colour", "align"}]`. `size` is small, body, medium, large or huge; `align` is left, center or right |
@@ -212,6 +213,46 @@ In the text:
 - `[red]words[/]` colours part of a line. Use a colour name (red, orange,
   yellow, green, teal, blue, purple, pink, white, grey) or `[#rrggbb]`.
 - `{until}` and `{from}` become times like 15:30.
+
+### Ready-made signs
+
+The hub keeps a list of ready-made signs:
+
+| Key | Sign |
+|---|---|
+| `onair` | ON AIR: recording in progress (red, pulsing) |
+| `call` | ON A CALL (purple) |
+| `focus` | TRYING TO FOCUS (teal) |
+| `grumpy` | GRUMPY: do not enter (brown and orange) |
+| `dnd` | DO NOT DISTURB |
+| `meeting` | IN A MEETING: back at … |
+| `quiet` | QUIET PLEASE: someone is sleeping |
+| `away` | BACK SOON: back at … |
+| `welcome` | WELCOME: come on in |
+
+To use them:
+
+- **On a display:** a Signs tile's panel lists them. Tap one, then how
+  long: 15 minutes, 30 minutes, 1 hour, 2 hours or until ended. It goes up
+  on every display.
+- **From Home Assistant:** give the key instead of the details, for example
+  `{"preset": "call", "minutes": 45}`, with the `had_message` event, a
+  notify entity or MQTT. Anything else you add overrides the preset, such
+  as `"displays"` or `"text"`.
+- **On the admin page:** **Signs** has a button for each one, which fills
+  in the form.
+
+You can change the list on the admin page (**Signs → Ready-made signs**):
+add your own (up to 12), change the wording or style, remove some, or go
+back to the built-in ones. Displays get the new list straight away.
+
+Each ready-made sign has the id `sign-<key>`, so putting the same one up
+again replaces it rather than adding a second.
+
+When a sign has no end time, lines containing `{until}` are left out, so
+"until ended" never reads "until" followed by nothing.
+
+### Hiding and ending a sign
 
 **On a display:**
 

@@ -120,10 +120,13 @@ class Messages:
         self.path = Path(path) if path else None
         self.items: dict[str, dict] = {}            # id -> message, oldest first
         self.defaults = {k: dict(v) for k, v in DEFAULTS.items()}
+        self.presets = [dict(p) for p in PRESETS]
         if self.path and self.path.exists():
             try:
                 data = json.loads(self.path.read_text())
                 self.defaults = validate_defaults(data.get("defaults") or {})
+                if data.get("presets") is not None:
+                    self.presets = validate_presets(data["presets"])
                 for m in data.get("messages") or []:
                     if isinstance(m, dict) and m.get("id"):
                         self.items[m["id"]] = m
@@ -136,9 +139,17 @@ class Messages:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".messages-")
         with os.fdopen(fd, "w") as f:
-            json.dump({"defaults": self.defaults, "messages": list(self.items.values())}, f,
+            json.dump({"defaults": self.defaults, "presets": self.presets, "messages": list(self.items.values())}, f,
                       indent=1, ensure_ascii=False)
         os.replace(tmp, self.path)
+
+    def set_presets(self, data) -> list[dict]:
+        self.presets = validate_presets(data)
+        self._save()
+        return self.presets
+
+    def preset(self, key: str) -> dict | None:
+        return next((p for p in self.presets if p["key"] == key), None)
 
     def set_defaults(self, data) -> dict:
         self.defaults = validate_defaults(data)
@@ -151,6 +162,14 @@ class Messages:
         defaults: no popup, not in the list, no sound. Raises ConfigError."""
         if not isinstance(data, dict):
             raise ConfigError("a message must be an object")
+        if data.get("preset"):
+            # A ready-made sign: its style, title and text, unless given.
+            p = self.preset(str(data["preset"]).lower())
+            if not p:
+                raise ConfigError(f"no ready-made sign {data['preset']!r}: "
+                                  f"{', '.join(x['key'] for x in self.presets)}")
+            data = {"type": "sign", "id": f"sign-{p['key']}", "style": p["style"], "title": p["title"],
+                    "text": p["text"], **{k: v for k, v in data.items() if k != "preset"}}
         kind = str(data.get("type") or "message").lower()
         if kind not in ("message", "sign"):
             raise ConfigError("type must be message or sign")
@@ -277,7 +296,58 @@ STYLES = {
     "warning": {"bg": "#8a4b00", "fg": "#ffffff", "accent": "#ffb74d", "pulse": False, "title": ""},
     "success": {"bg": "#1b5e20", "fg": "#ffffff", "accent": "#81c784", "pulse": False, "title": ""},
     "dark":    {"bg": "#111315", "fg": "#ffffff", "accent": "#9e9e9e", "pulse": False, "title": ""},
+    "call":    {"bg": "#3b0f5c", "fg": "#ffffff", "accent": "#e07bff", "pulse": False, "title": "ON A CALL"},
+    "focus":   {"bg": "#003d36", "fg": "#ffffff", "accent": "#4fe3c1", "pulse": False, "title": "FOCUSING"},
+    "grumpy":  {"bg": "#2b1a12", "fg": "#ffffff", "accent": "#ff8a00", "pulse": False, "title": "GRUMPY"},
 }
+
+# Ready-made signs: what the Signs tile offers and what {"preset": key}
+# fills in. Editable on the admin page (kept in messages.json).
+PRESETS = [
+    {"key": "onair",   "label": "On air",          "style": "on_air",  "title": "ON AIR",
+     "text": "Recording in progress\nPlease keep it quiet until {until}"},
+    {"key": "call",    "label": "On a call",       "style": "call",    "title": "ON A CALL",
+     "text": "Please keep it down\nuntil {until}"},
+    {"key": "focus",   "label": "Trying to focus", "style": "focus",   "title": "TRYING TO FOCUS",
+     "text": "Please don't interrupt\nunless it's urgent"},
+    {"key": "grumpy",  "label": "Grumpy",          "style": "grumpy",  "title": "GRUMPY",
+     "text": "Do not enter\n[orange]Seriously.[/]"},
+    {"key": "dnd",     "label": "Do not disturb",  "style": "warning", "title": "DO NOT DISTURB",
+     "text": "until {until}"},
+    {"key": "meeting", "label": "In a meeting",    "style": "info",    "title": "IN A MEETING",
+     "text": "Back at {until}"},
+    {"key": "quiet",   "label": "Quiet please",    "style": "quiet",   "title": "QUIET PLEASE",
+     "text": "Someone is sleeping"},
+    {"key": "away",    "label": "Back soon",       "style": "dark",    "title": "BACK SOON",
+     "text": "Back at {until}"},
+    {"key": "welcome", "label": "Welcome",         "style": "success", "title": "WELCOME",
+     "text": "Come on in"},
+]
+MAX_PRESETS = 12
+PRESET_KEY = re.compile(r"^[a-z0-9_]{1,15}$")
+
+
+def validate_presets(data) -> list[dict]:
+    if not isinstance(data, list):
+        raise ConfigError("presets must be a list")
+    if len(data) > MAX_PRESETS:
+        raise ConfigError(f"at most {MAX_PRESETS} ready-made signs")
+    out, keys = [], set()
+    for i, p in enumerate(data):
+        if not isinstance(p, dict):
+            raise ConfigError(f"sign {i + 1} is not an object")
+        key = str(p.get("key") or "").strip().lower()
+        if not PRESET_KEY.match(key) or key in keys:
+            raise ConfigError(f"sign {i + 1}: a short unique key (letters, digits, _)")
+        keys.add(key)
+        style = str(p.get("style") or "info")
+        if style not in STYLES:
+            raise ConfigError(f"{key}: style must be one of {', '.join(STYLES)}")
+        label = _clip(p.get("label") or key, 23)
+        out.append({"key": key, "label": label, "style": style,
+                    "title": _clip(p.get("title") or "", MAX_TITLE),
+                    "text": "\n".join(str(p.get("text") or "").split("\n")[:MAX_LINES])[:250]})
+    return out
 COLOURS = {"red": "#ff3b30", "orange": "#ff9500", "yellow": "#ffcc00", "green": "#34c759", "teal": "#30b0c7",
            "blue": "#0a84ff", "purple": "#bf5af2", "pink": "#ff2d55", "white": "#ffffff", "grey": "#9e9e9e",
            "gray": "#9e9e9e", "black": "#000000"}
@@ -370,6 +440,8 @@ def sign_fields(data: dict, now: float, tz) -> dict:
     if lines is None:
         text = data.get("text", data.get("message")) or ""
         lines = str(text).split("\n") if text else []
+        if ends is None:            # "until {until}" with no end: leave the line out
+            lines = [x for x in lines if "{until}" not in x]
     if not isinstance(lines, list):
         raise ConfigError("lines must be a list")
     out = []

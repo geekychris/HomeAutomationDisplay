@@ -613,7 +613,8 @@ function renderMessages() {
 }
 
 // ------------------------------------------------------------ signs (the whole hub)
-let signs = { signs: [], active: [], styles: {}, colours: {} };
+let signs = { signs: [], active: [], styles: {}, colours: {}, presets: [] };
+let presetDraft = null;     // the ready-made signs being edited, or null
 let signForm = { style: "on_air", title: "", text: "Recording\nuntil {until}", layout: "full", display: "all",
                  when: "minutes", minutes: 30, until: "", from: "" };
 async function loadSigns() {
@@ -641,6 +642,7 @@ function renderSigns() {
   const repaint = () => preview.replaceChildren(signPreview(f));
   const show = async () => {
     const body = { type: "sign", style: f.style, text: f.text, layout: f.layout, displays: f.display };
+    if (f.preset) body.id = `sign-${f.preset}`;     // the same sign again replaces it
     if (f.title !== "") body.title = f.title;
     if (f.from) body.from = f.from;
     if (f.when === "minutes" && f.minutes) body.minutes = Number(f.minutes);
@@ -650,8 +652,18 @@ function renderSigns() {
   };
   const clear = id => async () => { try { await api("DELETE", `/api/messages/${id}`); } catch (err) { say(err.message, true); } };
   const now = Date.now() / 1000;
+  const usePreset = p => { f.style = p.style; f.title = p.title; f.text = p.text; f.preset = p.key; renderSigns(); };
+  const pd = presetDraft || signs.presets.map(p => ({ ...p }));
+  const pdChanged = () => { presetDraft = pd; savePresets.disabled = false; };
+  const savePresets = h("button", { disabled: !presetDraft, onclick: async () => {
+    try { await api("PUT", "/api/signs/presets", pd); presetDraft = null; say("Ready-made signs saved; displays have them."); loadSigns(); }
+    catch (err) { say(err.message, true); }
+  } }, "Save ready-made signs");
   box.replaceChildren(
-    h("p", { class: "small muted" }, "A big notice on the displays, like QUIET - ON AIR. Lines can colour words: [red]LIVE[/]. {until} becomes the end time."),
+    h("p", { class: "small muted" }, "A big notice on the displays, like QUIET - ON AIR. Lines can colour words: [red]LIVE[/]. {until} becomes the end time; with no end, lines with {until} are left out."),
+    h("div", { class: "row", style: "gap:4px;margin-bottom:6px" }, ...signs.presets.map(p => h("button", {
+      style: `background:${signs.styles[p.style]?.bg};color:#fff;border-color:${signs.styles[p.style]?.accent}`,
+      title: "Fill the form with this sign", onclick: () => usePreset(p) }, p.label))),
     h("div", { class: "opts-row" },
       h("select", { onchange: e => { f.style = e.target.value; repaint(); } },
         ...Object.keys(signs.styles).map(s => h("option", { value: s, selected: s === f.style || undefined }, s.replace("_", " ")))),
@@ -674,6 +686,23 @@ function renderSigns() {
         ...displays.map(d => h("option", { value: d.id, selected: d.id === f.display || undefined }, d.name || d.info?.name || d.id))),
       h("button", { onclick: show }, "Show sign")),
     preview,
+    h("details", { class: "grp", open: presetDraft ? true : undefined, style: "margin-top:8px" },
+      h("summary", {}, h("span", { class: "caret" }, "▶"), h("span", { class: "gname" }, "Ready-made signs")),
+      h("p", { class: "small muted" }, "What a display's Signs tile offers, and what {\"preset\": \"key\"} uses from Home Assistant. Text: lines separated by |."),
+      ...pd.map((p, i) => h("div", { class: "opts-row", style: "margin:3px 0" },
+        h("input", { value: p.label, placeholder: "Label", style: "width:110px", oninput: e => { p.label = e.target.value; pdChanged(); } }),
+        h("input", { value: p.key, placeholder: "key", style: "width:70px", title: "Short name for automations", oninput: e => { p.key = e.target.value; pdChanged(); } }),
+        h("select", { onchange: e => { p.style = e.target.value; pdChanged(); } },
+          ...Object.keys(signs.styles).map(s => h("option", { value: s, selected: s === p.style || undefined }, s.replace("_", " ")))),
+        h("input", { value: p.title, placeholder: "TITLE", style: "width:110px", oninput: e => { p.title = e.target.value; pdChanged(); } }),
+        h("input", { value: p.text.replace(/\n/g, " | "), placeholder: "line | line", style: "flex:1;min-width:120px",
+          oninput: e => { p.text = e.target.value.split(" | ").join("\n"); pdChanged(); } }),
+        h("button", { class: "icon", title: "Remove", onclick: () => { pd.splice(i, 1); pdChanged(); renderSigns(); } }, "✕"))),
+      h("div", { class: "opts-row" },
+        h("button", { disabled: pd.length >= 12, onclick: () => { pd.push({ key: `sign${pd.length + 1}`, label: "New sign", style: "info", title: "", text: "" }); pdChanged(); renderSigns(); } }, "+ Sign"),
+        savePresets,
+        h("button", { class: "linkish", onclick: async () => { if (confirm("Go back to the built-in ready-made signs?")) {
+          try { await api("PUT", "/api/signs/presets", "defaults"); presetDraft = null; loadSigns(); } catch (err) { say(err.message, true); } } } }, "Reset to built-in"))),
     ...signs.signs.map(m => h("div", { class: "msg", style: `border-left-color:${m.accent}` },
       h("div", { class: "row", style: "justify-content:space-between" },
         h("span", {}, h("b", {}, m.sign_title || m.title), " ", m.lines.map(l => l.text).join(" / ")),

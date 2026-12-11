@@ -27,8 +27,8 @@ static const char *TAG = "hub";
 
 void hub_web_start(void);         // hub_web.c
 
-#define PROTO        6           // 2: graph, gauge, weather and media tiles, wide tiles; 3: calc tiles, alerts;
-                                    // 4: messages; 5: calendars, signs; 6: signs tiles
+#define PROTO        7           // 2: graph, gauge, weather and media tiles, wide tiles; 3: calc tiles, alerts;
+                                    // 4: messages; 5: calendars, signs; 6: signs tiles; 7: ready-made signs
 #define MAX_MSG      8192           // a full layout is ~3 KB
 #define REDISCOVER_S 30             // offline this long: ask mDNS again (the hub may have moved)
 
@@ -158,11 +158,13 @@ static float num_or(const cJSON *j, float dflt)
 static void on_screen(const cJSON *j);
 
 static void cal_forget(void);
+static void presets_from(const cJSON *sp);
 
 static void on_layout(const cJSON *m)
 {
     hub_lock();
     cal_forget();                       // the hub sends each calendar tile's events again
+    presets_from(cJSON_GetObjectItem(m, "sp"));
     hub_layout_t *L = &s_layout;
     const uint32_t gen = L->gen + 1;
     memset(L, 0, sizeof(*L));
@@ -636,6 +638,8 @@ typedef struct {
     hub_sign_t sign[HUB_MAX_SIGNS];
     int        nsign;
     uint32_t   sseq;
+    hub_preset_t preset[HUB_MAX_PRESETS];
+    int        npreset;
 } calsigns_t;
 static calsigns_t *s_cs;
 
@@ -747,6 +751,40 @@ int hub_signs(hub_sign_t *out, int max)
 }
 
 uint32_t hub_signs_seq(void) { return s_cs ? s_cs->sseq : 0; }
+
+// With the lock held (from on_layout).
+static void presets_from(const cJSON *sp)
+{
+    if (!s_cs) return;
+    s_cs->npreset = 0;
+    const cJSON *j;
+    cJSON_ArrayForEach(j, sp) {
+        if (s_cs->npreset >= HUB_MAX_PRESETS) break;
+        hub_preset_t *P = &s_cs->preset[s_cs->npreset++];
+        copy_str(P->k, sizeof(P->k), cJSON_GetObjectItem(j, "k"));
+        copy_str(P->n, sizeof(P->n), cJSON_GetObjectItem(j, "n"));
+        P->bg = u32_of(cJSON_GetObjectItem(j, "bg"), 0x2a2f35);
+        P->ac = u32_of(cJSON_GetObjectItem(j, "ac"), 0xffffff);
+    }
+    s_cs->sseq++;                       // the Signs panel redraws
+}
+
+int hub_sign_presets(hub_preset_t *out, int max)
+{
+    if (!s_cs) return 0;
+    hub_lock();
+    const int n = s_cs->npreset < max ? s_cs->npreset : max;
+    memcpy(out, s_cs->preset, sizeof(hub_preset_t) * n);
+    hub_unlock();
+    return n;
+}
+
+bool hub_sign_preset_start(const char *key, int minutes)
+{
+    char buf[96];
+    const int n = snprintf(buf, sizeof(buf), "{\"t\":\"sign\",\"preset\":\"%.15s\",\"minutes\":%d}", key, minutes);
+    return hub_send_raw(buf, n);
+}
 
 bool hub_sign_start(const char *style, int minutes)
 {
