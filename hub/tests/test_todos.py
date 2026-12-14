@@ -123,6 +123,30 @@ class HubTests(unittest.IsolatedAsyncioTestCase):
                          ("had_todo", "b2f1", "done", 3, "Sam's room", "todo.had_sam_school"))
         self.assertEqual(self.hub.backend.get("todo.had_sam_school").state, "1")
 
+    async def test_long_list_fits_the_display(self):
+        items = [{"id": f"k{i:02d}", "title": f"Assignment {i} " + "x" * 50, "due": f"2026-11-{1 + i % 28:02d}"}
+                 for i in range(39)]
+        await self.client.put("/api/todos/push/kyle_school", json={"name": "Kyle school", "rev": 1, "items": items})
+        await self.client.put("/api/displays/p4-a", json={"name": "Living room", "pages": [
+            {"name": "Jobs", "tiles": [{"entity": "todo.had_kyle_school", "page": True}]}]})
+        ws = await self.connect("p4-a")                  # old firmware: 30 items, 8 KB
+        td = await self.until(ws, "todo")
+        self.assertEqual((len(td["l"]), td["o"], td["m"]), (30, 39, 9))
+        self.assertEqual(td["l"][0]["d"], min(x["d"] for x in td["l"]))  # the most overdue first
+        await ws.close()
+        ws = await self.client.ws_connect("/ws")       # says it holds 80 in 32 KB
+        await ws.send_json({"t": "hello", "id": "p4-a", "name": "p4-a", "fw": "0.12.11", "proto": 8,
+                            "tdi": 80, "mm": 32768})
+        td = await self.until(ws, "todo")
+        self.assertEqual((len(td["l"]), td["o"], "m" in td), (39, 39, False))
+        await ws.close()
+        ws = await self.client.ws_connect("/ws")       # 80 items, but a small message: trimmed to fit
+        await ws.send_json({"t": "hello", "id": "p4-a", "name": "p4-a", "fw": "0.12.11", "proto": 8,
+                            "tdi": 80, "mm": 2048})
+        td = await self.until(ws, "todo")
+        self.assertLess(len(json.dumps(td, separators=(",", ":"))), 2048)
+        self.assertEqual(td["m"], 39 - len(td["l"]))
+
     async def test_a_display_only_ticks_its_own_lists(self):
         await self.client.put("/api/todos/push/other", json={"items": [{"id": "a", "title": "x"}]})
         await self.client.put("/api/displays/p4-a", json={"name": "Sam", "pages": [

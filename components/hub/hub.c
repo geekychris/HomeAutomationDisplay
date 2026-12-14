@@ -30,7 +30,11 @@ void hub_web_start(void);         // hub_web.c
 #define PROTO        8           // 2: graph, gauge, weather and media tiles, wide tiles; 3: calc tiles, alerts;
                                     // 4: messages; 5: calendars, signs; 6: signs tiles; 7: ready-made signs;
                                     // 8: to-do lists
+#if CONFIG_IDF_TARGET_ESP32P4
+#define MAX_MSG      32768          // a long to-do list (80 items) is ~10 KB
+#else
 #define MAX_MSG      8192           // a full layout is ~3 KB
+#endif
 #define REDISCOVER_S 30             // offline this long: ask mDNS again (the hub may have moved)
 
 // Static, so it exists before hub_start() and cannot fail to allocate.
@@ -717,6 +721,7 @@ typedef struct {
     char       lists[4][HUB_ENTITY_LEN];
     hub_todo_t it[HUB_TODO_ITEMS];
     int        n;
+    int        open, more;          // open items in all; open ones the hub left out
 } todo_list_t;
 typedef struct {
     todo_list_t l[HUB_MAX_TODOS];
@@ -762,6 +767,11 @@ static void on_todo(const cJSON *m)
         T->prio = num_or(cJSON_GetObjectItem(j, "p"), 0) != 0;
         L->n++;
     }
+    int open = 0;
+    for (int i = 0; i < L->n; i++) open += L->it[i].st == 0;
+    L->open = (int)num_or(cJSON_GetObjectItem(m, "o"), open);
+    // Left out by the hub, plus any beyond HUB_TODO_ITEMS here.
+    L->more = L->open - open > 0 ? L->open - open : 0;
     s_todo->seq++;
     hub_unlock();
 }
@@ -782,6 +792,22 @@ int hub_todo_items(const char *entity, hub_todo_t *out, int max, char names[4][2
     }
     hub_unlock();
     return n;                                       // -1: nothing received yet
+}
+
+bool hub_todo_totals(const char *entity, int *open, int *more)
+{
+    if (!s_todo) return false;
+    bool found = false;
+    hub_lock();
+    for (int k = 0; k < s_todo->n && !found; k++) {
+        const todo_list_t *L = &s_todo->l[k];
+        if (strcmp(L->e, entity)) continue;
+        *open = L->open;
+        *more = L->more;
+        found = true;
+    }
+    hub_unlock();
+    return found;
 }
 
 uint32_t hub_todo_seq(void) { return s_todo ? s_todo->seq : 0; }
@@ -965,7 +991,7 @@ static void on_message(const char *text)
 
 static void send_hello(void)
 {
-    char buf[360];
+    char buf[400];
     const board_info_t *bd = board();
     // rst: why the board last started, so the hub can tell crashes and hangs
     // (panic, task_wdt) from power cuts. rb: a version that was installed but
@@ -975,9 +1001,10 @@ static void send_hello(void)
     if (rb) snprintf(rbj, sizeof(rbj), ",\"rb\":\"%.32s\"", rb);
     const int n = snprintf(buf, sizeof(buf),
         "{\"t\":\"hello\",\"id\":\"%s\",\"name\":\"%s\",\"fw\":\"%s\",\"proto\":%d,"
-        "\"w\":%d,\"h\":%d,\"board\":\"%s\",\"ota\":1,\"aud\":%d,\"rst\":\"%s\",\"up\":%lld%s}",
+        "\"w\":%d,\"h\":%d,\"board\":\"%s\",\"ota\":1,\"aud\":%d,\"rst\":\"%s\",\"up\":%lld,\"tdi\":%d,\"mm\":%d%s}",
         s_id, netcfg_hostname(), esp_app_get_description()->version, PROTO, bd->w, bd->h, bd->id,
-        board_has_audio() ? 1 : 0, ota_reset_reason(), (long long)(esp_timer_get_time() / 1000000), rbj);
+        board_has_audio() ? 1 : 0, ota_reset_reason(), (long long)(esp_timer_get_time() / 1000000),
+        HUB_TODO_ITEMS, MAX_MSG, rbj);
     if (n < (int)sizeof(buf)) esp_websocket_client_send_text(s_ws, buf, n, pdMS_TO_TICKS(1000));
 }
 
@@ -1128,7 +1155,10 @@ bool hub_todo_set(const char *list, const char *id, bool done)
     for (int k = 0; k < s_todo->n; k++) {
         todo_list_t *L = &s_todo->l[k];
         for (int i = 0; i < L->n; i++)
-            if (!strcmp(L->it[i].id, id) && !strcmp(L->lists[L->it[i].c], list)) L->it[i].st = done ? 1 : 0;
+            if (!strcmp(L->it[i].id, id) && !strcmp(L->lists[L->it[i].c], list)) {
+                if ((L->it[i].st == 0) == done) L->open += done ? -1 : 1;     // the count follows at once
+                L->it[i].st = done ? 1 : 0;
+            }
     }
     s_todo->seq++;
     hub_unlock();

@@ -200,7 +200,7 @@ uint32_t hub_cal_seq(void);
 // item: the hub is told, and the copy here changes at once.
 #if CONFIG_IDF_TARGET_ESP32P4
 #define HUB_MAX_TODOS  4
-#define HUB_TODO_ITEMS 30
+#define HUB_TODO_ITEMS 80
 #else
 #define HUB_MAX_TODOS  2
 #define HUB_TODO_ITEMS 12
@@ -215,6 +215,9 @@ typedef struct {
 } hub_todo_t;
 int  hub_todo_items(const char *entity, hub_todo_t *out, int max, char names[4][24],
                     char lists[4][HUB_ENTITY_LEN]);
+// How many items of a tile's lists are open in all, and how many of those
+// the hub left out (the tile holds HUB_TODO_ITEMS): false if none received.
+bool hub_todo_totals(const char *entity, int *open, int *more);
 uint32_t hub_todo_seq(void);
 bool hub_todo_set(const char *list, const char *id, bool done);
 
