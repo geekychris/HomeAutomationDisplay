@@ -7,6 +7,9 @@ In (anyone may publish):
     had/message/<display>   for one display (its id or name)
     had/ack                 acknowledge: a message id, or "all"
     had/clear               remove: a message id, "acked" or "all"
+    had/todo/<list>         a to-do list from outside Home Assistant: JSON
+                            (docs/todo-service.md), retained; empty removes it.
+                            Ticks on displays go out on had/todo/<list>/event.
     had/calendar/<name>     a calendar from outside Home Assistant: JSON, a list
                             of events or {"name", "events"} (retained is fine:
                             it is the calendar as it is now); an empty payload
@@ -142,7 +145,7 @@ class MqttBridge:
                     log.info("MQTT: %s", self.status)
                     wait = 5
                     await client.publish(f"{self.prefix}/status", "online", qos=1, retain=True)
-                    for t in ("message", "message/+", "ack", "clear", "calendar/+"):
+                    for t in ("message", "message/+", "ack", "clear", "calendar/+", "todo/+"):
                         await client.subscribe(f"{self.prefix}/{t}", qos=1)
                     await self.announce()
                     self.publish_state()
@@ -195,6 +198,19 @@ class MqttBridge:
                     raise ConfigError("a calendar is JSON") from None
                 eid = hub.pushed_calendar(parts[2], data)
                 log.info("MQTT: calendar %s, %d events", eid, len(hub.calendars.pushed[eid]["events"]))
+            elif parts[1] == "todo" and len(parts) == 3:
+                from .todos import PUSHED, list_key
+                if not text:
+                    eid = PUSHED + list_key(parts[2])
+                    hub.todos.remove_pushed(eid)
+                    hub.backend.feeds.drop_state(eid)
+                    return
+                try:
+                    data = json.loads(text)
+                except ValueError:
+                    raise ConfigError("a to-do list is JSON") from None
+                eid = hub.pushed_todo(parts[2], data)
+                log.info("MQTT: to-do list %s, %d items", eid, len(hub.todos.pushed[eid]["items"]))
         except ConfigError as err:
             log.warning("MQTT %s: %s", topic, err)
 

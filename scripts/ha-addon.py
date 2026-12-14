@@ -175,7 +175,7 @@ async def main() -> int:
                 sys.exit("api METHOD PATH")
             body = None
             if a.data:
-                body = (sys.stdin.read() if a.data == "-" else Path(a.data).read_text()).encode()
+                body = sys.stdin.buffer.read() if a.data == "-" else Path(a.data).read_bytes()
             status, text = await ha.hub_api(slug, a.args[0].upper(), a.args[1], body)
             print(text if status < 400 else f"HTTP {status}: {text}")
             return 0 if status < 400 else 1

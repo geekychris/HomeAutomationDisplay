@@ -66,7 +66,7 @@ const board_def_t BOARD = {
     // The speaker: an I2S amplifier, as in Elecrow's speaker example for the
     // 7/9/10.1" boards (example/V1.2/Micropython/speaker.py). Its enable on
     // GPIO 30 is active low: the example writes `not state`.
-    .audio = true, .a_bclk = 22, .a_ws = 21, .a_dout = 23, .a_en = 30, .a_en_low = true,
+    .audio = true, .a_bclk = 22, .a_ws = 21, .a_dout = 23, .a_en = 30, .a_en_low = true, .a_max = 42,
 };
 
 #else

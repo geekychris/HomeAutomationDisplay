@@ -39,6 +39,19 @@ signs that are on.
 to send to than "Big 9 inch living room display". The name is also the
 display's title on screen.
 
+## From a menu: scripts/had.py
+
+```sh
+export HA_TOKEN_FILE=~/.homeassistant/homeassistant_belmont.txt
+scripts/had.py          # -n: show what it would send, and send nothing
+```
+
+It asks what you want to do: send a message, put up a sign, take one down,
+update a calendar, or list the displays. Then it asks the questions that
+action needs, with defaults in brackets, and lets you pick displays by
+number. It runs `scripts/had-send.py` and prints the command it ran, so
+you can copy it into your own scripts.
+
 ## From the command line: scripts/had-send.py
 
 The script needs Python 3.8+ and nothing else. It needs a Home Assistant
@@ -67,6 +80,14 @@ scripts/had-send.py presets                                            # the rea
 scripts/had-send.py clear sign-call                                    # a ready-made sign: sign-<key>
 scripts/had-send.py clear garage                                       # a message, by its --id
 
+# Calendars (shown by calendar tiles as calendar.had_<name>)
+scripts/had-send.py calendar studio --add "Recording" --start 15:00 --minutes 90 --location "Booth 1"
+scripts/had-send.py calendar studio --add "Holiday" --start 2026-12-24   # all day
+scripts/had-send.py calendar studio --file ~/Downloads/studio.ics      # replace every event
+scripts/had-send.py calendar studio --drop Recording                   # remove by title
+scripts/had-send.py calendar studio --show                             # list, send nothing
+scripts/had-send.py calendar studio --delete
+
 scripts/had-send.py -n message "test" --to Kitchen                     # print, don't send
 scripts/had-send.py message --help                                     # every option
 ```
@@ -75,6 +96,14 @@ The script checks severities, styles and sizes before sending, because
 Home Assistant accepts any event and can't report the hub's errors back.
 It also accepts common names for severities: `error` and `alert` mean
 critical, `warn` means warning, and `ok` means info.
+
+`calendar` keeps each calendar on your computer, in
+`~/.config/had/calendars/<name>.json` (or `$HAD_CALENDARS`), and sends the
+whole calendar each time. It publishes the calendar, retained, to MQTT
+topic `had/calendar/<name>` through Home Assistant's `mqtt.publish`
+service, so the same token works. Events that ended over a day ago are
+dropped. In an `.ics` file, times with a time zone (`TZID`) are read in the
+house's time zone, and repeating events appear only once.
 
 ## From Home Assistant
 

@@ -173,7 +173,7 @@ footer { padding: 4px 20px 20px; font-size: 12px; color: var(--muted); text-alig
 <footer>&copy; 2026 Chris Collins &middot; <a href="https://github.com/geekychris/HomeAutomationDisplay/blob/master/LICENSE" target="_blank" rel="noopener">MIT License</a></footer>
 
 <script>
-const KIND_ICON = { light: "💡", switch: "⏻", sensor: "📈", climate: "🌡", button: "▶", weather: "⛅", media: "🎵", calc: "🧮", speaker: "🔊", clock: "⏰", messages: "💬", calendar: "📅", signs: "🪧" };
+const KIND_ICON = { light: "💡", switch: "⏻", sensor: "📈", climate: "🌡", button: "▶", weather: "⛅", media: "🎵", calc: "🧮", speaker: "🔊", clock: "⏰", messages: "💬", calendar: "📅", signs: "🪧", todo: "✅" };
 const DOMAIN_ICON = { fan: "🌀", cover: "🪟", lock: "🔒", automation: "⚙", person: "🧍", weather: "⛅", scene: "🎬", script: "📜" };
 const iconOf = e => DOMAIN_ICON[e?.domain] || KIND_ICON[e?.kind] || "?";
 // Relative to the page, so the hub works behind Home Assistant's ingress (/api/hassio_ingress/<token>/).
@@ -215,6 +215,7 @@ function describe(e) {
   if (e.kind === "media") return [e.state, a.media_title, a.media_artist].filter(Boolean).join(" · ");
   if (e.kind === "climate") return `${e.state} · ${a.current_temperature}° → ${a.temperature}° (${a.hvac_action})`;
   if (e.kind === "sensor") return `${e.state}${a.unit_of_measurement ? " " + a.unit_of_measurement : ""}`;
+  if (e.kind === "todo") return `${e.state} to do`;
   return e.state;
 }
 // Tile limits for the selected display: a wide one (the 9") draws a crowded
@@ -355,6 +356,17 @@ function renderTile(p, t, ti) {
         ...Object.values(entities).filter(x => x.kind === "calendar" && x.entity_id !== t.entity && !(t.also || []).includes(x.entity_id))
           .map(x => h("option", { value: x.entity_id }, nameOf(x.entity_id)))) : null,
       kind === "calendar" && t.also?.length ? h("button", { class: "linkish", title: (t.also || []).join(", "),
+          onclick: () => { delete t.also; change(); renderEditor(); } }, "clear others") : null,
+      kind === "todo" ? h("label", { class: "small muted", title: "The tile takes the whole page" },
+        h("input", { type: "checkbox", checked: !!t.page, onchange: ev => { if (ev.target.checked) t.page = true; else delete t.page; change(); } }), " Whole page") : null,
+      kind === "todo" ? h("label", { class: "small muted", title: "Show items done in the last two days, ticked, at the bottom" },
+        h("input", { type: "checkbox", checked: t.done !== false, onchange: ev => { if (ev.target.checked) delete t.done; else t.done = false; change(); } }), " Done items") : null,
+      kind === "todo" ? h("select", { title: "Show another list's items on this tile too (its own colour)",
+          onchange: ev => { if (ev.target.value) { t.also = [...(t.also || []), ev.target.value]; change(); renderEditor(); } } },
+        h("option", { value: "" }, t.also?.length ? `+ ${t.also.length} more` : "+ another list"),
+        ...Object.values(entities).filter(x => x.kind === "todo" && x.entity_id !== t.entity && !(t.also || []).includes(x.entity_id))
+          .map(x => h("option", { value: x.entity_id }, nameOf(x.entity_id)))) : null,
+      kind === "todo" && t.also?.length ? h("button", { class: "linkish", title: (t.also || []).join(", "),
           onclick: () => { delete t.also; change(); renderEditor(); } }, "clear others") : null,
       h("label", { class: "small muted", title: "Two columns wide (a full row on the 2.8\" screen)" },
         h("input", { type: "checkbox", checked: wide, onchange: ev => {

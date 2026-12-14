@@ -288,8 +288,8 @@ static void on_end_id(lv_event_t *e)
 // Quick starts: a sign on every display, as if sent from the admin page.
 typedef struct { const char *label, *style; int minutes; } preset_t;
 static const preset_t PRESETS[] = {
-    { "On air · 30 min", "on_air", 30 }, { "On air · 1 h", "on_air", 60 }, { "On air · until ended", "on_air", 0 },
-    { "Quiet · 30 min", "quiet", 30 }, { "Quiet · 1 h", "quiet", 60 },
+    { "On air - 30 min", "on_air", 30 }, { "On air - 1 h", "on_air", 60 }, { "On air - until ended", "on_air", 0 },
+    { "Quiet - 30 min", "quiet", 30 }, { "Quiet - 1 h", "quiet", 60 },
 };
 
 // The hub's ready-made signs (protocol 7): pick one, then how long.
@@ -387,7 +387,7 @@ static void panel_list(void)
             strftime(until, sizeof(until), "until %H:%M", &tm);
         }
         lv_label_set_text_fmt(t, "%s%s%s\n%s%s", S->title, S->title[0] && S->nln ? "  " : "", S->nln ? S->ln[0].t : "",
-                              until, hidden(S->id) ? " · hidden here" : "");
+                              until, hidden(S->id) ? " - hidden here" : "");
         lv_obj_set_style_text_font(t, UI.body, 0);
         lv_obj_set_style_text_color(t, lv_color_hex(S->fg), 0);
         lv_obj_set_flex_grow(t, 1);
@@ -504,7 +504,7 @@ void signs_tick(void)
     const hub_sign_t *st = pick ? pick : hid;
     if (st) {
         snprintf(s_status, sizeof(s_status), "%.28s%s", st->title[0] ? st->title : st->nln ? st->ln[0].t : "Sign",
-                 pick ? "" : " · hidden");
+                 pick ? "" : " - hidden");
         s_status_colour = st->ac;
     } else {
         snprintf(s_status, sizeof(s_status), "No sign");

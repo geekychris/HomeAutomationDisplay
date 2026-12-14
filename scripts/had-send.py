@@ -9,6 +9,9 @@
     had-send.py clear sign-call                               take a sign (or message) down
     had-send.py displays                                      the names you can send to
     had-send.py presets                                       the ready-made signs
+    had-send.py calendar studio --add "Recording" --start 15:00 --minutes 90
+    had-send.py calendar studio --file events.ics             replace it from a file
+    had-send.py calendar studio --show | --drop Recording | --delete
 
 --to takes a display's name (any capitalisation) or id, and can be given
 more than once; leave it out for every display. A comma list works too:
@@ -27,8 +30,10 @@ still does not appear, the hub says why in its log:
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -66,6 +71,90 @@ def ha(method: str, url: str, token: str, body: dict | None = None):
     except (urllib.error.URLError, OSError) as err:
         print(f"cannot reach Home Assistant at {url.split('/api')[0]}: {err}", file=sys.stderr)
         sys.exit(2)
+
+
+CAL_DIR = Path(os.environ.get("HAD_CALENDARS", "~/.config/had/calendars")).expanduser()
+CAL_NAME = re.compile(r"^[a-z0-9_]{1,24}$")
+
+
+def when(v: str, base: dt.datetime | None = None) -> dt.datetime:
+    """15:00 (today), 2026-12-10 15:00, 2026-12-10T15:00[+offset]."""
+    v = v.strip()
+    if re.fullmatch(r"\d{1,2}:\d\d", v):
+        h, m = map(int, v.split(":"))
+        return (base or dt.datetime.now()).replace(hour=h, minute=m, second=0, microsecond=0)
+    try:
+        return dt.datetime.fromisoformat(v.replace(" ", "T", 1).replace("Z", "+00:00"))
+    except ValueError:
+        sys.exit(f"time {v!r}: use 15:00, 2026-12-10 15:00 or 2026-12-10T15:00")
+
+
+def ics_events(text: str) -> list[dict]:
+    """The VEVENTs of an .ics file. Times with a TZID are read as the house's
+    time zone; UTC (...Z) and dates (all day) are exact."""
+    lines = []
+    for raw in text.splitlines():
+        if raw[:1] in (" ", "\t") and lines:
+            lines[-1] += raw[1:]
+        else:
+            lines.append(raw)
+
+    def value(v: str):
+        v = v.strip()
+        if re.fullmatch(r"\d{8}", v):
+            return f"{v[:4]}-{v[4:6]}-{v[6:]}"
+        m = re.fullmatch(r"(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)(Z?)", v)
+        return f"{m[1]}-{m[2]}-{m[3]}T{m[4]}:{m[5]}:{m[6]}{m[7]}" if m else v
+
+    def unescape(v: str) -> str:
+        return v.replace("\\n", " ").replace("\\N", " ").replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\")
+
+    out, ev = [], None
+    for ln in lines:
+        if ln.startswith("BEGIN:VEVENT"):
+            ev = {}
+        elif ln.startswith("END:VEVENT") and ev is not None:
+            if "start" in ev:
+                out.append(ev)
+            ev = None
+        elif ev is not None and ":" in ln:
+            key, v = ln.split(":", 1)
+            key = key.split(";", 1)[0].upper()
+            if key == "DTSTART":
+                ev["start"] = value(v)
+            elif key == "DTEND":
+                ev["end"] = value(v)
+            elif key == "SUMMARY":
+                ev["summary"] = unescape(v)
+            elif key == "LOCATION":
+                ev["location"] = unescape(v)
+    return out
+
+
+def cal_file(name: str) -> Path:
+    return CAL_DIR / f"{name}.json"
+
+
+def cal_load(name: str) -> dict:
+    try:
+        return json.loads(cal_file(name).read_text())
+    except (OSError, ValueError):
+        return {"name": name.replace("_", " ").title(), "events": []}
+
+
+def cal_save(name: str, cal: dict) -> None:
+    CAL_DIR.mkdir(parents=True, exist_ok=True)
+    cal_file(name).write_text(json.dumps(cal, indent=1, ensure_ascii=False))
+
+
+def cal_end(ev: dict) -> float:
+    """When an event ends, roughly (for pruning old ones)."""
+    try:
+        v = str(ev.get("end") or ev.get("start"))
+        d = dt.datetime.fromisoformat(v.replace("Z", "+00:00"))
+        return (d if d.tzinfo else d.astimezone()).timestamp() + (86400 if len(v) == 10 else 0)
+    except ValueError:
+        return float("inf")
 
 
 def displays_arg(values: list[str] | None):
@@ -125,6 +214,21 @@ def main() -> int:
     c = sub.add_parser("clear", help="take a message or sign down, by its id")
     c.add_argument("id", help="e.g. sign-call (a ready-made sign is sign-<key>), or a message's id")
 
+    k = sub.add_parser("calendar", help="update a calendar the hub shows as calendar.had_<name>",
+                       description="Kept on this computer in ~/.config/had/calendars/<name>.json, and sent "
+                                   "whole (retained) to MQTT topic had/calendar/<name> through Home Assistant.")
+    k.add_argument("name", help="up to 24 letters, digits and _: the entity is calendar.had_<name>")
+    k.add_argument("--title", help="the calendar's display name (default from the name)")
+    k.add_argument("--add", metavar="TITLE", help="add an event")
+    k.add_argument("--start", help="with --add: 15:00 (today), 2026-12-10 15:00, or a date for all day")
+    k.add_argument("--end", help="with --add: an end time (or use --minutes)")
+    k.add_argument("--minutes", type=int, help="with --add: how long (default 60)")
+    k.add_argument("--location")
+    k.add_argument("--drop", metavar="TEXT", help="remove events whose title contains TEXT")
+    k.add_argument("--file", help="replace every event from a .ics or .json file")
+    k.add_argument("--show", action="store_true", help="list the events kept here; send nothing")
+    k.add_argument("--delete", action="store_true", help="remove the calendar from the hub")
+
     sub.add_parser("displays", help="the displays you can send to")
     sub.add_parser("presets", help="the ready-made signs")
     a = p.parse_args()
@@ -138,7 +242,7 @@ def main() -> int:
     token = os.environ.get("HA_TOKEN")
     if a.token_file:
         token = Path(a.token_file).expanduser().read_text().strip()
-    if not token:
+    if not token and not (a.cmd == "calendar" and (a.show or a.dry_run)):
         sys.exit("give a token: --token-file, HA_TOKEN_FILE or HA_TOKEN")
     base = a.url.rstrip("/")
 
@@ -158,6 +262,8 @@ def main() -> int:
         print("\nSend with --to \"<name>\" (any capitalisation). Ids (p4-..., cyd-...) work too.")
         return 0
 
+    if a.cmd == "calendar":
+        return calendar(a, base, token)
     if a.cmd == "clear":
         data = {"id": a.id, "clear": True}
     elif a.cmd == "message":
@@ -195,6 +301,73 @@ def main() -> int:
     who = ", ".join(to) if to else "every display"
     what = {"clear": f"took down {a.id}", "message": "message sent", "sign": "sign sent"}[a.cmd]
     print(f"{what} ({who})" if a.cmd != "clear" else what)
+    return 0
+
+
+def calendar(a, base: str, token: str | None) -> int:
+    name = a.name.strip().lower()
+    if not CAL_NAME.match(name):
+        sys.exit("a calendar name: up to 24 lowercase letters, digits and _")
+    topic = f"had/calendar/{name}"
+    if a.delete:
+        if a.dry_run:
+            print(f"publish (retained) to {topic}: empty")
+            return 0
+        ha("POST", f"{base}/api/services/mqtt/publish", token, {"topic": topic, "payload": "", "retain": True})
+        cal_file(name).unlink(missing_ok=True)
+        print(f"calendar.had_{name} removed")
+        return 0
+
+    cal = cal_load(name)
+    if a.title:
+        cal["name"] = a.title
+    if a.file:
+        text = Path(a.file).expanduser().read_text()
+        if a.file.lower().endswith(".ics"):
+            cal["events"] = ics_events(text)
+        else:
+            data = json.loads(text)
+            cal["events"] = data.get("events", []) if isinstance(data, dict) else data
+            if isinstance(data, dict) and data.get("name") and not a.title:
+                cal["name"] = data["name"]
+    if a.drop:
+        before = len(cal["events"])
+        cal["events"] = [e for e in cal["events"] if a.drop.lower() not in str(e.get("summary", "")).lower()]
+        print(f"dropped {before - len(cal['events'])} event(s)")
+    if a.add:
+        if not a.start:
+            sys.exit("--add needs --start")
+        ev = {"summary": a.add}
+        if re.fullmatch(r"\d{4}-\d\d-\d\d", a.start.strip()):
+            ev["start"] = a.start.strip()                       # all day
+            if a.end:
+                ev["end"] = a.end.strip()
+        else:
+            s0 = when(a.start)
+            e0 = when(a.end, s0) if a.end else s0 + dt.timedelta(minutes=a.minutes or 60)
+            if e0 <= s0:
+                e0 += dt.timedelta(days=1)                      # 23:00 to 01:00
+            ev["start"], ev["end"] = s0.isoformat(timespec="minutes"), e0.isoformat(timespec="minutes")
+        if a.location:
+            ev["location"] = a.location
+        cal["events"].append(ev)
+    # Events over for a day are forgotten; the hub keeps up to 200.
+    cutoff = dt.datetime.now().timestamp() - 86400
+    cal["events"] = sorted((e for e in cal["events"] if cal_end(e) > cutoff), key=lambda e: str(e.get("start")))[:200]
+
+    if a.show:
+        print(f"{cal['name']} (calendar.had_{name}), {len(cal['events'])} event(s):")
+        for e in cal["events"]:
+            print(f"  {str(e.get('start')):17} to {str(e.get('end', '')):17} {e.get('summary', '')}"
+                  + (f"  @ {e['location']}" if e.get("location") else ""))
+        return 0
+    payload = json.dumps(cal, ensure_ascii=False)
+    if a.dry_run:
+        print(f"publish (retained) to {topic}:\n{json.dumps(cal, indent=1, ensure_ascii=False)}")
+        return 0
+    ha("POST", f"{base}/api/services/mqtt/publish", token, {"topic": topic, "payload": payload, "retain": True})
+    cal_save(name, cal)
+    print(f"calendar.had_{name} updated: {len(cal['events'])} event(s)")
     return 0
 
 

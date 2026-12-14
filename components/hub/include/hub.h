@@ -38,7 +38,7 @@
 // numeric sensor as a history line or a dial; WEATHER is now plus a forecast;
 // MEDIA is a media player.
 typedef enum { HUB_LIGHT, HUB_SWITCH, HUB_SENSOR, HUB_CLIMATE, HUB_BUTTON,
-               HUB_GRAPH, HUB_GAUGE, HUB_WEATHER, HUB_MEDIA, HUB_CALENDAR } hub_kind_t;
+               HUB_GRAPH, HUB_GAUGE, HUB_WEATHER, HUB_MEDIA, HUB_CALENDAR, HUB_TODO } hub_kind_t;
 
 // What the newer tiles carry beyond the state every tile has. Each such tile
 // gets one of these (hub_layout_t.extra) at layout time.
@@ -192,6 +192,31 @@ typedef struct {
 } hub_event_t;
 int  hub_cal_events(const char *entity, hub_event_t *out, int max, char names[4][24]);
 uint32_t hub_cal_seq(void);
+
+// To-do lists (protocol 8): each to-do tile's items by its entity, open ones
+// first by due date, then done ones. hub_todo_items() copies them and the
+// lists' names and entities (an item's c says which list); hub_todo_seq()
+// goes up whenever any changes. hub_todo_set() ticks (done) or unticks an
+// item: the hub is told, and the copy here changes at once.
+#if CONFIG_IDF_TARGET_ESP32P4
+#define HUB_MAX_TODOS  4
+#define HUB_TODO_ITEMS 30
+#else
+#define HUB_MAX_TODOS  2
+#define HUB_TODO_ITEMS 12
+#endif
+typedef struct {
+    uint32_t due;                   // Unix time; 0 none. A date: its midnight, with allday
+    char     id[40];
+    char     t[64];
+    uint8_t  st;                    // 0 open, 1 done, 2 done and waiting for a parent's OK
+    uint8_t  c;                     // which of the tile's lists (its colour)
+    bool     allday, prio;
+} hub_todo_t;
+int  hub_todo_items(const char *entity, hub_todo_t *out, int max, char names[4][24],
+                    char lists[4][HUB_ENTITY_LEN]);
+uint32_t hub_todo_seq(void);
+bool hub_todo_set(const char *list, const char *id, bool done);
 
 // Signs (protocol 5): big formatted notices ("ON AIR") the hub says are on
 // now, oldest first; the display shows the last. Lines: text with [#rrggbb]

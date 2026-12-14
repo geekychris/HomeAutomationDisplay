@@ -149,6 +149,7 @@ static i2c_master_bus_handle_t s_bus;
 static esp_lcd_touch_config_t s_tc;
 static int s_fails;                 // reads in a row that the controller did not answer
 static int64_t s_next_reset_us;
+static board_touch_stats_t s_st;    // for /api/screen
 
 // A GT911 can wedge (stop answering on I2C) until it is reset. The driver
 // logs five lines per failed read, which at 115200 baud stalls the UI task
@@ -162,6 +163,23 @@ static esp_err_t cap_new(void)
                                       : esp_lcd_touch_new_i2c_ft5x06(s_io, &s_tc, &s_tp);
 }
 
+// Does the controller at addr answer a read (its product id, or the FT5x06's
+// chip id) within 50 ms?
+static bool cap_answers(uint16_t addr)
+{
+    if (i2c_master_probe(s_bus, addr, 50) != ESP_OK) return false;
+    const i2c_device_config_t dc = { .dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = addr,
+                                     .scl_speed_hz = s_ioc.scl_speed_hz };
+    i2c_master_dev_handle_t dev;
+    if (i2c_master_bus_add_device(s_bus, &dc, &dev) != ESP_OK) return false;
+    uint8_t reg[2] = { 0x81, 0x40 }, id[4];
+    const bool gt = BOARD.touch == TOUCH_GT911;
+    if (!gt) reg[0] = 0xA3;
+    const esp_err_t err = i2c_master_transmit_receive(dev, reg, gt ? 2 : 1, id, gt ? 4 : 1, 50);
+    i2c_master_bus_rm_device(dev);
+    return err == ESP_OK;
+}
+
 // Pulse the controller's reset line and set it up again.
 static void cap_recover(void)
 {
@@ -169,11 +187,38 @@ static void cap_recover(void)
     if (now < s_next_reset_us) return;
     s_next_reset_us = now + RESET_EVERY_US;
     ESP_LOGW(TAG, "touch controller stopped answering; resetting it");
+    s_st.resets++;
     if (s_tp) { esp_lcd_touch_del(s_tp); s_tp = NULL; }
+    if (!s_bus) return;
     // A read that timed out (flash writes stall everything for a moment, as
     // during an update) can leave the I2C driver in an error state: reset
     // the bus. And a GT911 may come back from its reset at its other address.
     i2c_master_bus_reset(s_bus);
+    if (BOARD.t_rst >= 0 && BOARD.touch == TOUCH_GT911 && BOARD.t_int >= 0) {
+        // The GT911's own reset sequence (its datasheet): INT held low
+        // through the reset picks 0x5D, and held low for 50 ms after it lets
+        // the chip finish starting. With INT left floating it came back at
+        // either address, answering its address but no reads.
+        gpio_set_direction(BOARD.t_int, GPIO_MODE_OUTPUT);
+        gpio_set_level(BOARD.t_int, 0);
+        gpio_set_level(BOARD.t_rst, 0);
+        vTaskDelay(pdMS_TO_TICKS(20));
+        gpio_set_level(BOARD.t_rst, 1);
+        vTaskDelay(pdMS_TO_TICKS(60));
+        gpio_set_direction(BOARD.t_int, GPIO_MODE_INPUT);
+        vTaskDelay(pdMS_TO_TICKS(60));
+        if (s_ioc.dev_addr != ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS) {
+            esp_lcd_panel_io_del(s_io);
+            s_io = NULL;
+            s_ioc.dev_addr = ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS;
+        }
+    } else if (BOARD.t_rst >= 0) {      // the reset pulse here, so the driver needn't (see below)
+        gpio_set_level(BOARD.t_rst, 0);
+        vTaskDelay(pdMS_TO_TICKS(10));
+        gpio_set_level(BOARD.t_rst, 1);
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    if (!s_io && esp_lcd_new_panel_io_i2c(s_bus, &s_ioc, &s_io) != ESP_OK) { s_io = NULL; s_st.stage = 2; return; }
     if (BOARD.touch == TOUCH_GT911) {
         const uint16_t was = s_ioc.dev_addr;
         if (i2c_master_probe(s_bus, was, 50) != ESP_OK) {
@@ -187,9 +232,24 @@ static void cap_recover(void)
             }
         }
     }
+    // The driver's own reads wait forever (IDF's I2C panel IO has no
+    // timeout), and a GT911 still coming out of its wedge can hold the bus:
+    // that hung the UI task until the watchdog restarted the board. So the
+    // driver gets the controller back only after it has answered a real read
+    // here, with a timeout.
+    if (!cap_answers(s_ioc.dev_addr)) {
+        s_st.stage = 3;
+        ESP_LOGW(TAG, "touch controller still not answering; trying again in 3 s");
+        return;
+    }
+    // Without its reset pin, the driver goes straight to reading the
+    // controller that has just answered, rather than resetting it again.
+    const esp_lcd_touch_config_t keep = s_tc;
+    s_tc.rst_gpio_num = GPIO_NUM_NC;
     const esp_err_t err = cap_new();
-    if (err == ESP_OK) { s_fails = 0; ESP_LOGI(TAG, "touch controller back"); }
-    else { s_tp = NULL; ESP_LOGW(TAG, "touch reset failed (%s); trying again in 3 s", esp_err_to_name(err)); }
+    s_tc = keep;
+    if (err == ESP_OK) { s_fails = 0; s_st.recovered++; ESP_LOGI(TAG, "touch controller back"); }
+    else { s_tp = NULL; s_st.stage = 4; s_st.err = err; ESP_LOGW(TAG, "touch reset failed (%s); trying again in 3 s", esp_err_to_name(err)); }
 }
 
 static esp_err_t cap_init(void)
@@ -203,7 +263,7 @@ static esp_err_t cap_init(void)
         .flags.enable_internal_pullup = true,
     };
     esp_err_t err = i2c_new_master_bus(&bc, &s_bus);
-    if (err != ESP_OK) return err;
+    if (err != ESP_OK) { s_bus = NULL; s_st.stage = 1; s_st.err = err; return err; }
     i2c_master_bus_handle_t bus = s_bus;
 
     esp_lcd_panel_io_i2c_config_t ioc;
@@ -217,9 +277,15 @@ static esp_err_t cap_init(void)
     } else {
         ioc = (esp_lcd_panel_io_i2c_config_t)ESP_LCD_TOUCH_IO_I2C_FT5x06_CONFIG();
     }
+    // 400 kHz. (100 kHz was tried against the 9"'s amplifier noise: the
+    // GT911 then kept failing reads even in silence. The cure is the
+    // amplifier cap, BOARD.a_max.)
     ioc.scl_speed_hz = 400 * 1000;
     s_ioc = ioc;
-    if ((err = esp_lcd_new_panel_io_i2c(bus, &ioc, &s_io)) != ESP_OK) return err;
+    if ((err = esp_lcd_new_panel_io_i2c(bus, &ioc, &s_io)) != ESP_OK) {
+        s_io = NULL; s_st.stage = 2; s_st.err = err;
+        return err;
+    }
     esp_log_level_set("i2c.master", ESP_LOG_NONE);
     esp_log_level_set("lcd_panel.io.i2c", ESP_LOG_NONE);
     esp_log_level_set("GT911", ESP_LOG_NONE);
@@ -240,6 +306,7 @@ static esp_err_t cap_init(void)
         ESP_LOGW(TAG, "touch controller did not answer (%s); trying again", esp_err_to_name(err));
         vTaskDelay(pdMS_TO_TICKS(100));
     }
+    if (err != ESP_OK) { s_st.stage = 4; s_st.err = err; }
     if (err == ESP_OK) ESP_LOGI(TAG, "%s ready at 0x%02x", BOARD.touch == TOUCH_GT911 ? "GT911" : "FT6336",
                                 (unsigned)ioc.dev_addr);
     return err;
@@ -247,17 +314,27 @@ static esp_err_t cap_init(void)
 
 static bool cap_read(int *x, int *y)
 {
-    if (!s_io) return false;
+    s_st.polls++;
+    if (!s_io) {                        // setting up at start failed: keep trying
+        s_st.failed++;
+        if (++s_fails >= FAILS_BEFORE_RESET) cap_recover();
+        return false;
+    }
     if (!s_tp || esp_lcd_touch_read_data(s_tp) != ESP_OK) {
+        s_st.failed++;
         if (++s_fails >= FAILS_BEFORE_RESET) cap_recover();
         return false;
     }
     s_fails = 0;
+    s_st.reads++;
     esp_lcd_touch_point_data_t pt[1];
     uint8_t n = 0;
-    if (esp_lcd_touch_get_data(s_tp, pt, &n, 1) != ESP_OK || !n) return false;
+    if (esp_lcd_touch_get_data(s_tp, pt, &n, 1) != ESP_OK || !n) { s_st.down_since_us = 0; return false; }
     *x = pt[0].x;
     *y = pt[0].y;
+    if (!s_st.down_since_us) { s_st.down_since_us = esp_timer_get_time(); s_st.presses++; }
+    s_st.x = *x;
+    s_st.y = *y;
     return true;
 }
 
@@ -270,6 +347,14 @@ esp_err_t board_touch_init(void)
     const esp_err_t err = board_touch_resistive() ? xpt_init() : cap_init();
     if (err != ESP_OK) ESP_LOGE(TAG, "touch did not start: %s", esp_err_to_name(err));
     return err;
+}
+
+board_touch_stats_t board_touch_stats(void)
+{
+    board_touch_stats_t st = s_st;
+    st.ok = board_touch_resistive() || s_tp != NULL;
+    st.addr = s_ioc.dev_addr;
+    return st;
 }
 
 bool board_touch_calibrated(void) { return !board_touch_resistive() || s_have_cal; }

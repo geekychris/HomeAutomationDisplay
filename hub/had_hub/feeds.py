@@ -41,8 +41,9 @@ CURRENCY = re.compile(r"^([A-Z]{3})[/ _-]?([A-Z]{3})$")
 
 
 def feed_domain(entity_id: str) -> bool:
-    """The hub's own entities: quotes, tools and pushed calendars."""
-    return entity_id.split(".", 1)[0] in FEED_DOMAINS or entity_id.startswith("calendar.had_")
+    """The hub's own entities: quotes, tools, pushed calendars and to-do lists."""
+    return (entity_id.split(".", 1)[0] in FEED_DOMAINS or entity_id.startswith("calendar.had_")
+            or entity_id.startswith("todo.had_"))
 
 
 def parse_symbols(stocks: list[str] | str | None, currencies: list[str] | str | None) -> dict[str, str]:
@@ -290,3 +291,6 @@ class WithFeeds(Backend):
 
     async def calendar_events(self, entity_id: str, start: float, end: float) -> list[dict]:
         return await self.inner.calendar_events(entity_id, start, end)
+
+    async def todo_items(self, entity_id: str) -> list[dict]:
+        return await self.inner.todo_items(entity_id)

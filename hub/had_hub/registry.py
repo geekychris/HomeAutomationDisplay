@@ -116,6 +116,20 @@ def validate_layout(cfg: dict, info: dict | None = None) -> dict:
                     clean["also"] = also
                 if t.get("page"):
                     clean["page"] = True
+            if E.tile_kind(entity) == "todo":
+                also = t.get("also") or []
+                if isinstance(also, str):
+                    also = [x.strip() for x in also.split(",") if x.strip()]
+                if not isinstance(also, list) or not all(isinstance(x, str) and x.startswith("todo.") for x in also):
+                    raise ConfigError(f"{entity}: also is a list of other to-do lists")
+                if len(also) > 3:
+                    raise ConfigError(f"{entity}: at most 3 other to-do lists on one tile")
+                if also:
+                    clean["also"] = also
+                if t.get("page"):
+                    clean["page"] = True
+                if t.get("done") is False:
+                    clean["done"] = False       # leave done items off the tile
             tiles.append(clean)
         if len(tiles) > per_page:
             raise ConfigError(f"page '{pname}' has {len(tiles)} tiles; the most is {per_page}")

@@ -49,6 +49,10 @@ flowchart LR
   Signs like "QUIET · ON AIR", full screen or a banner, for a set time or
   while a calendar event is on. [Calendars](docs/calendars.md),
   [signs](docs/messages.md#signs).
+- **To-do lists.** Schoolwork, chores and shopping with due dates, from any
+  Home Assistant to-do list or a service of your own. Tick items off on
+  the display. A whole-page list suits a display in a child's room.
+  [To-do lists](docs/todos.md), and the [service spec](docs/todo-service.md).
 - **Updates over WiFi.** The hub installs new firmware on displays from
   its admin page, and a display goes back to its old firmware by itself if
   the new one does not work. A crash or a hang restarts the display and
@@ -99,6 +103,8 @@ make hub        # mock house: http://localhost:8390/, virtual display: http://lo
 | [docs/alerts.md](docs/alerts.md) | Alerts and speech, the radio, timers and alarms, screen brightness, and the events automations use |
 | [docs/sending.md](docs/sending.md) | Sending messages and signs to every display, one or several: `scripts/had-send.py`, Home Assistant scripts and events, notify, MQTT |
 | [docs/calendars.md](docs/calendars.md) | Calendar tiles, calendars pushed from outside Home Assistant, and signs that follow a calendar |
+| [docs/todos.md](docs/todos.md) | To-do tiles, from Home Assistant's to-do lists or pushed by a service |
+| [docs/todo-service.md](docs/todo-service.md) | The specification for a service that manages to-do lists and feeds them to the hub |
 | [docs/messages.md](docs/messages.md) | Messages: the list tile, popups, severities, acknowledging; sending from Home Assistant (notify, events), MQTT and the admin page |
 | [docs/ota.md](docs/ota.md) | Firmware updates over WiFi, rollback, the watchdog and reading crash reports |
 | [docs/protocol.md](docs/protocol.md) | The display ↔ hub messages |

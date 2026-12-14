@@ -77,6 +77,11 @@ class Backend:
         calendar.get_events returns them (start, end, summary, location)."""
         return []
 
+    async def todo_items(self, entity_id: str) -> list[dict]:
+        """A to-do list's items, as Home Assistant's todo.get_items returns
+        them (uid, summary, status, due, description)."""
+        return []
+
     async def fire_event(self, event: str, data: dict) -> None:
         """Tell the house something happened (Home Assistant: an event that
         automations can trigger on, e.g. had_message_ack)."""

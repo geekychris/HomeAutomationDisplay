@@ -18,6 +18,8 @@
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "esp_lvgl_port.h"
+#include "esp_http_server.h"
+#include "cJSON.h"
 #include "lvgl.h"
 
 static const char *TAG = "display";
@@ -42,6 +44,7 @@ static void open_setup(void) { lv_screen_load(s_setup); }
 static void on_back(lv_event_t *e) { lv_screen_load(s_main); }
 
 static void calibrate_begin(void);
+static void web_start(void);
 static void on_calibrate(lv_event_t *e) { calibrate_begin(); }
 
 // ---------------------------------------------------------------- refresh
@@ -81,10 +84,22 @@ static void brightness(void)
     }
 }
 
+// Frames drawn, logged every 10 s with the backlight level: when the screen
+// goes dark, this says whether the panel is still drawing.
+static volatile uint32_t s_frames;
+static void on_frame(lv_event_t *e) { s_frames++; }
+
 static void tick(lv_timer_t *t)
 {
     if (s_wdt) esp_task_wdt_reset_user(s_wdt);
     brightness();
+    web_start();
+    static int n;
+    if (++n % 10 == 0) {
+        static uint32_t last;
+        ESP_LOGI("screen", "frames %u in 10 s, backlight %d%%", (unsigned)(s_frames - last), board_backlight_get());
+        last = s_frames;
+    }
     if (lv_screen_active() != s_setup) return;      // only Setup shows these
     char line[96];
     netcfg_summary(line, sizeof(line));
@@ -256,9 +271,35 @@ static void boot_button(lv_timer_t *t)
     if (held == 2) calibrate_begin();
 }
 
+// ---------------------------------------------------------------- remote touch
+
+// A tap or swipe from POST /api/tap, played back through the touch callback
+// as if a finger did it. The web server's task sets it; touch_cb reads it.
+static struct { volatile int64_t start, end; int x0, y0, x1, y1; } s_inj;
+
+static bool injected(int *x, int *y)
+{
+    const int64_t now = esp_timer_get_time(), end = s_inj.end;
+    if (!end || now >= end) return false;
+    const int64_t len = end - s_inj.start;
+    const int64_t at = now - s_inj.start;
+    *x = s_inj.x0 + (int)((s_inj.x1 - s_inj.x0) * at / (len ? len : 1));
+    *y = s_inj.y0 + (int)((s_inj.y1 - s_inj.y0) * at / (len ? len : 1));
+    return true;
+}
+
 static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
     int x, y;
+    if (injected(&x, &y)) {
+        s_swallow = false;
+        if (s_dimmed) { s_dimmed = false; display_wake(); brightness(); }
+        display_wake();
+        data->point.x = x < 0 ? 0 : x >= UI.w ? UI.w - 1 : x;
+        data->point.y = y < 0 ? 0 : y >= UI.h ? UI.h - 1 : y;
+        data->state = LV_INDEV_STATE_PRESSED;
+        return;
+    }
     if (s_calibrating || !board_touch_read(&x, &y)) {
         s_swallow = false;
         data->state = LV_INDEV_STATE_RELEASED;
@@ -275,6 +316,105 @@ static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data)
     data->point.x = x < 0 ? 0 : x >= UI.w ? UI.w - 1 : x;
     data->point.y = y < 0 ? 0 : y >= UI.h ? UI.h - 1 : y;
     data->state = LV_INDEV_STATE_PRESSED;
+}
+
+// ---------------------------------------------------------------- web: screenshot and tap
+
+// GET /api/screenshot: what is on the glass now, as a 24-bit BMP.
+static esp_err_t h_shot(httpd_req_t *r)
+{
+    const int w = UI.w, h = UI.h;
+    const size_t len = (size_t)w * h * 2;
+    uint16_t *px = heap_caps_malloc(len, MALLOC_CAP_SPIRAM);
+    if (!px) { httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "no memory"); return ESP_FAIL; }
+    esp_err_t e = ESP_ERR_TIMEOUT;
+    if (lvgl_port_lock(2000)) {
+        e = board_screen_copy(s_disp, px, len);
+        lvgl_port_unlock();
+    }
+    if (e != ESP_OK) {
+        free(px);
+        httpd_resp_set_status(r, e == ESP_ERR_NOT_SUPPORTED ? "501 Not Implemented" : "503 Service Unavailable");
+        return httpd_resp_sendstr(r, esp_err_to_name(e));
+    }
+    const int row = (w * 3 + 3) & ~3;
+    const uint32_t size = 54 + (uint32_t)row * h;
+    uint8_t hd[54] = { 'B', 'M' };
+    #define LE32(o, v) do { uint32_t _v = (v); hd[o] = _v; hd[o+1] = _v >> 8; hd[o+2] = _v >> 16; hd[o+3] = _v >> 24; } while (0)
+    LE32(2, size); LE32(10, 54); LE32(14, 40); LE32(18, w); LE32(22, h);
+    hd[26] = 1; hd[28] = 24; LE32(34, (uint32_t)row * h); LE32(38, 2835); LE32(42, 2835);
+    #undef LE32
+    httpd_resp_set_type(r, "image/bmp");
+    httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+    e = httpd_resp_send_chunk(r, (const char *)hd, sizeof(hd));
+    enum { ROWS = 8 };
+    uint8_t *out = malloc((size_t)row * ROWS);
+    for (int y = h - 1; out && e == ESP_OK && y >= 0;) {           // BMP rows go bottom up
+        int n = 0;
+        for (; n < ROWS && y >= 0; n++, y--) {
+            uint8_t *o = out + n * row;
+            const uint16_t *p = px + (size_t)y * w;
+            for (int x = 0; x < w; x++) {
+                const uint16_t c = p[x];
+                o[3 * x]     = (c & 0x1f) << 3 | (c & 0x1f) >> 2;              // blue
+                o[3 * x + 1] = (c >> 5 & 0x3f) << 2 | (c >> 5 & 0x3f) >> 4;    // green
+                o[3 * x + 2] = (c >> 11) << 3 | (c >> 11) >> 2;                // red
+            }
+            memset(o + 3 * w, 0, row - 3 * w);
+        }
+        e = httpd_resp_send_chunk(r, (const char *)out, (size_t)row * n);
+    }
+    free(out);
+    free(px);
+    if (e == ESP_OK) e = httpd_resp_send_chunk(r, NULL, 0);
+    return e;
+}
+
+// POST /api/tap {"x":..,"y":..} taps; add "x2","y2" to swipe there, and
+// "ms" for how long the finger is down (default 120, swipes 300).
+static esp_err_t h_tap(httpd_req_t *r)
+{
+    char body[128] = "";
+    const int len = r->content_len < (int)sizeof(body) - 1 ? r->content_len : (int)sizeof(body) - 1;
+    for (int got = 0; got < len;) {
+        const int k = httpd_req_recv(r, body + got, len - got);
+        if (k <= 0) return ESP_FAIL;
+        got += k;
+    }
+    cJSON *in = cJSON_Parse(body);
+    const cJSON *x = cJSON_GetObjectItem(in, "x"), *y = cJSON_GetObjectItem(in, "y");
+    const cJSON *x2 = cJSON_GetObjectItem(in, "x2"), *y2 = cJSON_GetObjectItem(in, "y2");
+    const cJSON *ms = cJSON_GetObjectItem(in, "ms");
+    bool ok = cJSON_IsNumber(x) && cJSON_IsNumber(y);
+    if (ok) {
+        const bool swipe = cJSON_IsNumber(x2) && cJSON_IsNumber(y2);
+        int d = cJSON_IsNumber(ms) ? ms->valueint : swipe ? 300 : 120;
+        d = d < 40 ? 40 : d > 3000 ? 3000 : d;
+        s_inj.end = 0;
+        s_inj.x0 = x->valueint; s_inj.y0 = y->valueint;
+        s_inj.x1 = swipe ? x2->valueint : x->valueint;
+        s_inj.y1 = swipe ? y2->valueint : y->valueint;
+        s_inj.start = esp_timer_get_time();
+        s_inj.end = s_inj.start + (int64_t)d * 1000;
+    }
+    cJSON_Delete(in);
+    httpd_resp_set_type(r, "application/json");
+    if (!ok) { httpd_resp_set_status(r, "400 Bad Request"); return httpd_resp_sendstr(r, "{\"ok\":false,\"error\":\"give x and y\"}"); }
+    return httpd_resp_sendstr(r, "{\"ok\":true}");
+}
+
+static bool s_web;
+static void web_start(void)
+{
+    httpd_handle_t srv = netcfg_httpd();
+    if (s_web || !srv) return;
+    s_web = true;
+    const httpd_uri_t u[] = {
+        { .uri = "/api/screenshot", .method = HTTP_GET,  .handler = h_shot },
+        { .uri = "/api/tap",        .method = HTTP_POST, .handler = h_tap  },
+    };
+    for (size_t i = 0; i < sizeof(u) / sizeof(u[0]); i++)
+        if (httpd_register_uri_handler(srv, &u[i]) != ESP_OK) ESP_LOGW(TAG, "could not add %s", u[i].uri);
 }
 
 // ---------------------------------------------------------------- start
@@ -299,7 +439,10 @@ esp_err_t display_start(void)
     // Below the web server (5). Core 1, away from WiFi.
     lvgl_port_cfg_t lc = ESP_LVGL_PORT_INIT_CONFIG();
     lc.task_priority = 3;
-    lc.task_stack = 6144;
+    // 6 KB ran out drawing the clock's alarm editor (a deep tree of objects,
+    // each drawn by a nested call), overwriting the next task's memory: a
+    // crash in malloc (core dump, 0.12.8). The 9" has RAM to spare.
+    lc.task_stack = UI.w >= 800 ? 16384 : 8192;
     lc.task_affinity = 1;
     if ((err = lvgl_port_init(&lc)) != ESP_OK) { ESP_LOGE(TAG, "LVGL: %s", esp_err_to_name(err)); return err; }
     s_disp = board_display_start();
@@ -309,7 +452,11 @@ esp_err_t display_start(void)
     gpio_config(&boot);
     board_touch_init();
 
-    lvgl_port_lock(0);
+    // LVGL holds its lock while it waits for the panel to finish a frame.
+    // Once the DSI output stopped finishing frames, and only a power cut
+    // brought it back (a restart in software didn't): say so in the log.
+    while (!lvgl_port_lock(10000))
+        ESP_LOGE(TAG, "the screen has not finished a frame in 10 s; unplug the board to reset it");
     lv_display_set_theme(s_disp, lv_theme_default_init(s_disp, lv_palette_main(LV_PALETTE_AMBER),
                                                        lv_palette_main(LV_PALETTE_BLUE_GREY), true,
                                                        UI.body));
@@ -324,6 +471,7 @@ esp_err_t display_start(void)
     lv_obj_set_style_pad_all(s_setup, PX(8), 0);
     build_setup(s_setup);
     if (esp_task_wdt_add_user("ui", &s_wdt) != ESP_OK) s_wdt = NULL;
+    lv_display_add_event_cb(s_disp, on_frame, LV_EVENT_REFR_READY, NULL);
     lv_timer_create(tick, 1000, NULL);
     lv_timer_create(boot_button, 50, NULL);
     if (!board_touch_calibrated()) calibrate_begin();

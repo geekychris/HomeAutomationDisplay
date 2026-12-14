@@ -69,7 +69,7 @@ def _int(v, name: str, lo: int, hi: int) -> int:
 
 def _clip(s, n: int) -> str:
     s = " ".join(str(s or "").split())
-    return s if len(s) <= n else s[: n - 1] + "…"
+    return s if len(s) <= n else s[: n - 3] + "..."
 
 
 def validate_defaults(data) -> dict:
@@ -214,7 +214,9 @@ class Messages:
             "title": _clip(title, MAX_TITLE),
             "text": _clip(text, MAX_TEXT),
             "severity": sv,
-            "popup": _bool(data.get("popup", d["popup"]), "popup"),
+            # Speech goes with the popup, so a message to be spoken pops up
+            # unless told not to (an info message would otherwise be silent).
+            "popup": _bool(data.get("popup", True if _bool(data.get("speak", False), "speak") else d["popup"]), "popup"),
             "seconds": _int(data.get("seconds", d["seconds"]), "seconds", 0, MAX_SECONDS),
             "ack": _bool(data.get("ack", d["ack"]), "ack"),
             "list": _bool(data.get("list", d["list"]), "list"),
@@ -459,7 +461,7 @@ def sign_fields(data: dict, now: float, tz) -> dict:
         c = ln.get("colour", ln.get("color"))
         t = markup(fill(str(ln.get("text") or "")))
         if len(t) > MAX_LINE:
-            t = t[: MAX_LINE - 1] + "…"
+            t = t[: MAX_LINE - 3] + "..."
         out.append({"text": t, "size": SIZES[size], "align": align, "colour": colour(c, "line colour") if c else None})
     title = data.get("title")
     title = st["title"] if title is None else title

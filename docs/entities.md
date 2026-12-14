@@ -146,7 +146,7 @@ alarms: red with "Alert" when on, green with "OK" when off.
 ## What is not supported (yet)
 
 `camera`, `alarm_control_panel`, `vacuum`, `lawn_mower`,
-`valve`, `water_heater`, `remote`, `calendar`, `todo`, colour and colour
+`valve`, `water_heater`, `remote`, colour and colour
 temperature of lights, fan presets and oscillation, cover tilt, and
 two-target thermostats. The admin page only offers entities whose domain is
 supported. Several of these fit an existing kind, and are hub-only changes;

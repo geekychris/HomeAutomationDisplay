@@ -26,6 +26,12 @@ class StoreTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             ms.add({"severity": "info"})
 
+    def test_speaking_pops_up(self):
+        ms = Messages(None)
+        self.assertTrue(ms.add({"text": "Dinner is ready", "speak": True})["popup"])    # info, but spoken
+        self.assertFalse(ms.add({"text": "x", "speak": True, "popup": False})["popup"])
+        self.assertFalse(ms.add({"text": "y"})["popup"])
+
     def test_same_id_replaces_and_asks_again(self):
         ms = Messages(None)
         ms.add({"id": "garage", "text": "Open", "severity": "warning"})

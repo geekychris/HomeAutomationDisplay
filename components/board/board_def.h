@@ -39,6 +39,8 @@ typedef struct {
     int a_bclk, a_ws, a_dout;           // I2S
     int a_en;                           // the amplifier's enable, or -1
     bool a_en_low;                      // ... on when the pin is low
+    uint8_t a_max;          // loudest output, % of full scale (0: 100). The 9"'s amplifiers upset
+                            // the touch controller and backlight above ~45%.
 } board_def_t;
 
 extern const board_def_t BOARD;

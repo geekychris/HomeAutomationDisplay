@@ -34,6 +34,7 @@
 #include "clock.h"
 #include "messages.h"
 #include "calendar.h"
+#include "todo.h"
 #include "signs.h"
 #include <math.h>
 #include <stdio.h>
@@ -320,6 +321,12 @@ static void on_calendar(lv_event_t *e)
     calendar_open(u->entity, lv_label_get_text(u->name), u->ndays > 3 ? u->ndays : 3);
 }
 
+static void on_todo(lv_event_t *e)
+{
+    const ui_tile_t *u = lv_event_get_user_data(e);
+    todo_open(u->entity, lv_label_get_text(u->name));
+}
+
 static void on_press(lv_event_t *e)
 {
     ui_tile_t *u = lv_event_get_user_data(e);
@@ -527,6 +534,7 @@ static void update(ui_tile_t *u, const hub_tile_t *t, const hub_extra_t *X)
     case HUB_WEATHER: update_weather(u, t, X); break;
     case HUB_MEDIA:   update_media(u, t, X); break;
     case HUB_CALENDAR: u->cal_dirty = true; break;     // drawn in watch(), outside the hub lock
+    case HUB_TODO: u->cal_dirty = true; break;
     case HUB_LIGHT:
     case HUB_SWITCH:
         lv_obj_set_style_bg_color(u->card, lv_color_hex(t->ok && t->on ? C_CARD_ON : C_CARD), 0);
@@ -864,6 +872,21 @@ static void build_tile(ui_tile_t *u, const hub_tile_t *t, const hub_extra_t *X)
         u->cal_dirty = true;
         break;
     }
+    case HUB_TODO: {
+        // The name, and under it the items (todo.c). Tapping an item ticks
+        // it; tapping the rest of the tile opens the list full screen.
+        lv_obj_set_width(u->name, inner_w);
+        const int top = lv_font_get_line_height(UI.small) + PX(2);
+        u->val = lv_obj_create(u->card);
+        lv_obj_remove_style_all(u->val);
+        lv_obj_set_size(u->val, inner_w, inner_h - top);
+        lv_obj_align(u->val, LV_ALIGN_TOP_LEFT, 0, top);
+        lv_obj_remove_flag(u->val, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(u->val, LV_OBJ_FLAG_EVENT_BUBBLE);
+        lv_obj_add_event_cb(u->card, on_todo, LV_EVENT_CLICKED, u);
+        u->cal_dirty = true;
+        break;
+    }
     case HUB_MEDIA: {
         // Name, title, artist; then previous / play / next and the volume.
         u->val = label(u->card, &st_name, NULL);
@@ -1167,8 +1190,22 @@ static void watch(lv_timer_t *timer)
         u->cal_seq = cs;
         u->cal_min = minute;
     }
+    // To-do tiles: when their items change, every quarter hour ("late" and
+    // "today" move on), and after the tile was rebuilt.
+    const uint32_t ts = hub_todo_seq();
+    const int quarter = (int)(time(NULL) / 900);
+    for (int i = 0; i < s_nui; i++) {
+        ui_tile_t *u = &s_ui[i];
+        if (u->kind != HUB_TODO || !(u->cal_dirty || u->cal_seq != ts || u->cal_min != quarter)) continue;
+        if (!scaled && s_dense_on) { tile_scale(true); scaled = true; }
+        todo_draw(u->val, u->entity, u->span, u->span >= 4);
+        u->cal_dirty = false;
+        u->cal_seq = ts;
+        u->cal_min = quarter;
+    }
     if (scaled) tile_scale(false);
     calendar_tick();
+    todo_tick();
     signs_tick();
 
     // An alert: the overlay card, for as long as the hub says (or a tap).

@@ -79,7 +79,7 @@ def parse_when(v, tz) -> tuple[float, bool] | None:
 
 def clip(s, n: int) -> str:
     s = " ".join(str(s or "").split())
-    return s if len(s) <= n else s[: n - 1] + "…"
+    return s if len(s) <= n else s[: n - 3] + "..."
 
 
 def normalize(ev: dict, tz, cal: str = "") -> dict | None:

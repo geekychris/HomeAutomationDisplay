@@ -25,6 +25,11 @@ Keys are short because the display parses them on a chip with ~50 KB free.
  "ota":1,"rst":"power","up":9}
 ```
 
+Since firmware 0.12.0 (protocol 8): the display takes `todo` tiles (`w` 4
+is a whole page; `e` may be the entity and `#` and a hash, for a tile that
+adds other lists) and the `todo` message, and sends `todo` when someone
+ticks an item.
+
 Since firmware 0.10.0 (protocol 5): the display takes `calendar` tiles (`w`
 4 is a whole page, `d` the days shown) and the `cal` and `signs` messages.
 
@@ -72,6 +77,11 @@ the acknowledged ones. It goes from every display. `{"t":"del","id":"garage"}`
 
 **say**: the speaker tile's speech test: the hub speaks `msg` back on this
 display (an `alert` with speech). `{"t":"say","msg":"This is Kitchen."}`
+
+**todo** (protocol 8): someone ticked (`done`) or unticked (`open`) an item
+on a to-do tile. `e` is the item's list (one of the tile's `ce`), `i` the
+item's id as the hub sent it. The hub only accepts lists on that display.
+`{"t":"todo","e":"todo.had_sam_school","i":"b2f1","a":"done"}`
 
 **act**: someone tapped something.
 
@@ -291,6 +301,17 @@ calendar changes. At most 24.
 
 ```json
 {"t":"cal","e":"calendar.family","cn":["Family","Work"],"l":[{"s":1796922000,"e":1796925600,"t":"Stand-up","l":"Kitchen","c":0,"a":0}]}
+```
+
+**todo** (protocol 8): a to-do tile's items: open ones by due date, then
+done ones. `i` the item's id, `t` title, `d` due (Unix time; for `a` 1, the
+date's midnight), `s` 0 open, 1 done, 2 done and waiting for a parent's OK,
+`p` 1 important, `c` which of the tile's lists (`cn` names, `ce` entities)
+for the colour and for ticks. Sent when the display connects, every 5
+minutes and when a list changes. At most 30.
+
+```json
+{"t":"todo","e":"todo.had_sam_school","cn":["Schoolwork"],"ce":["todo.had_sam_school"],"l":[{"i":"b2f1","t":"Maths worksheet","d":1797235200,"a":1,"s":0,"c":0,"p":1}]}
 ```
 
 **signs** (protocol 5): the signs on now for this display, oldest first;
