@@ -9,6 +9,8 @@
 // Drawing reads the hub's copy of the items, which takes the hub lock: so it
 // never runs from code that already holds it (see dashboard.c's watch).
 #include "todo.h"
+#include "esp_heap_caps.h"
+#include "sdkconfig.h"
 #include "hub.h"
 #include "netcfg.h"
 #include "ui.h"
@@ -35,6 +37,7 @@ static char s_lists[4][HUB_ENTITY_LEN];
 static lv_obj_t *s_scr, *s_box, *s_sum;
 static char s_entity[HUB_ENTITY_LEN];
 static uint32_t s_seq;
+static int s_open = -1, s_more;                 // the hub's totals for s_it (-1: count s_it)
 static int s_key;
 
 // What a row's tap needs: which list and item. Freed with the row.
@@ -207,6 +210,11 @@ static void draw_list(lv_obj_t *b, int n, uint32_t now, bool big)
         if (due[0]) text(row, due, fs, colour);
     }
     if (!n) text(b, "Nothing to do", fs, C_MUTED);
+    if (s_more > 0) {
+        char more[48];
+        snprintf(more, sizeof(more), "+ %d more not shown", s_more);
+        text(b, more, fs, C_MUTED);
+    }
     // More than one list: a key at the bottom (full screen only).
     if (big && s_names[1][0]) {
         lv_obj_t *key = box(b, LV_FLEX_FLOW_ROW_WRAP);
@@ -231,6 +239,7 @@ static void summary(int n, uint32_t now, char *b, size_t len, uint32_t *colour)
         if (is_late(&s_it[i], now)) late++;
         else if (is_today(&s_it[i], now)) today++;
     }
+    if (s_open > open) open = s_open;               // the hub left some out
     *colour = late ? C_LATE : today ? C_ACCENT : open ? C_MUTED : C_DONE;
     if (!open) snprintf(b, len, LV_SYMBOL_OK " All done");
     else if (late && today) snprintf(b, len, "%d late - %d due today", late, today);
@@ -253,6 +262,7 @@ static void draw_compact(lv_obj_t *b, int n, uint32_t now)
         else if (is_today(&s_it[i], now)) today++;
     }
     char line[48];
+    if (s_open > open) open = s_open;               // the hub left some out
     if (!open) { text(b, LV_SYMBOL_OK " All done", UI.mid, C_DONE); return; }
     snprintf(line, sizeof(line), "%d to do", open);
     text(b, line, UI.mid, 0xffffff);
@@ -279,10 +289,14 @@ static void draw_compact(lv_obj_t *b, int n, uint32_t now)
 void todo_draw(lv_obj_t *b, const char *entity, int span, bool big)
 {
     lv_obj_clean(b);
+#if CONFIG_IDF_TARGET_ESP32P4
+    if (!s_it) s_it = heap_caps_malloc(sizeof(hub_todo_t) * HUB_TODO_ITEMS, MALLOC_CAP_SPIRAM);
+#endif
     if (!s_it && !(s_it = malloc(sizeof(hub_todo_t) * HUB_TODO_ITEMS))) return;
     memset(s_names, 0, sizeof(s_names));
     memset(s_lists, 0, sizeof(s_lists));
     const int n = hub_todo_items(entity, s_it, HUB_TODO_ITEMS, s_names, s_lists);
+    if (!hub_todo_totals(entity, &s_open, &s_more)) s_open = -1, s_more = 0;
     if (n < 0) { text(b, "Loading...", UI.small, C_MUTED); return; }
     if (!netcfg_time_valid()) { text(b, "Waiting for the time", UI.small, C_MUTED); return; }
     const uint32_t now = (uint32_t)time(NULL);
@@ -309,6 +323,7 @@ static void redraw(void)
     char line[48];
     uint32_t colour;
     const int n = hub_todo_items(s_entity, s_it, HUB_TODO_ITEMS, NULL, NULL);
+    if (!hub_todo_totals(s_entity, &s_open, &s_more)) s_open = -1, s_more = 0;
     if (n >= 0 && netcfg_time_valid()) {
         summary(n, (uint32_t)time(NULL), line, sizeof(line), &colour);
         lv_label_set_text(s_sum, line);

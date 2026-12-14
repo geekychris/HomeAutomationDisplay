@@ -85,7 +85,10 @@ A kitchen display can show everyone's lists as smaller tiles on one page.
 
 ## Limits
 
-- **Items a tile gets:** 30 on the 9", 12 on the small boards. Open items
-  come first; then up to 8 done ones.
+- **Items a tile gets:** 80 on the 9" (firmware 0.12.11; 30 before), 12
+  on the small boards. Open items come first, the most overdue at the top;
+  then up to 8 done ones. A longer list ends with "+ N more not shown", and
+  its counts still include every open item. A list scrolls: drag it on the
+  tile or full screen.
 - **To-do tiles per display:** 4 on the 9", 2 on the small boards.
 - **Older firmware** (before 0.12.0) doesn't get to-do tiles.

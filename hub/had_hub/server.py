@@ -62,7 +62,8 @@ EXPIRE_TICK = 10
 RULES_EVERY = 30
 CAL_TO_DISPLAY = 24
 CAL_EVERY = 300
-TODO_TO_DISPLAY = 30
+TODO_TO_DISPLAY = 30            # items a display takes unless its hello says ("tdi")
+TODO_MSG_BYTES = 8192           # largest message a display takes unless its hello says ("mm")
 TODO_EVERY = 300
 MAX_SIGNS = 4
 # Reasons a display gives for its last start that mean it crashed or hung.
@@ -89,6 +90,11 @@ def posix_tz(name: str | None) -> str | None:
     return tail or None
 
 
+
+def _int_in(v, default: int, lo: int, hi: int) -> int:
+    """v if it is a whole number from lo to hi, else default."""
+    return v if isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi else default
+
 class DisplaySession:
     """One connected display. Messages go out through a queue so they leave
     in order, whichever task queued them."""
@@ -104,6 +110,10 @@ class DisplaySession:
         except (TypeError, ValueError):
             self.proto = 1
         self.points = W.points_for(hello.get("w") if isinstance(hello.get("w"), int) else None)
+        # How many to-do items a tile holds, and the largest message it takes
+        # (firmware before 0.12.11 says neither: 30 and 8 KB).
+        self.todo_items = _int_in(hello.get("tdi"), TODO_TO_DISPLAY, 1, 200)
+        self.max_msg = _int_in(hello.get("mm"), TODO_MSG_BYTES, 2048, 65536)
         self.due: dict[tuple, float] = {}   # graph/forecast -> when to send it again
         self.ota: dict | None = None        # the last update progress it reported
         self._queue: asyncio.Queue = asyncio.Queue(maxsize=256)
@@ -360,7 +370,7 @@ class Hub:
             elif kind == "todo":
                 if s.proto < 8:
                     continue
-                key, every, make = ("todo", E.todo_key(c)), TODO_EVERY, (lambda c=c: self.todo_msg(c))
+                key, every, make = ("todo", E.todo_key(c)), TODO_EVERY, (lambda c=c: self.todo_msg(c, s.todo_items, s.max_msg))
             else:
                 continue
             if only_due and s.due.get(key, 0) > now:
@@ -724,11 +734,13 @@ class Hub:
     def _todo_entities(self, c: dict) -> list[str]:
         return [c["entity"]] + [x for x in c.get("also", []) if x != c["entity"]]
 
-    async def todo_msg(self, c: dict) -> dict:
+    async def todo_msg(self, c: dict, limit: int = TODO_TO_DISPLAY, max_bytes: int = TODO_MSG_BYTES) -> dict:
         """A to-do tile's items: open ones by due date, then done ones (unless
-        the tile leaves them off), at most TODO_TO_DISPLAY. c in each item is
-        the tile index of its list (its colour on the display). Done items
-        older than two days are left out."""
+        the tile leaves them off), at most limit, and fewer if the message
+        would not fit in max_bytes. c in each item is the tile index of its
+        list (its colour on the display). Done items older than two days are
+        left out. "o" is how many items are open in all, and "m" how many
+        open ones were left out, so a tile can count them and say "+ N more"."""
         now = time.time()
         items = []
         for i, eid in enumerate(self._todo_entities(c)):
@@ -737,8 +749,9 @@ class Hub:
                     continue
                 items.append({**it, "ci": i})
         items = T.order(items)
-        opened = [x for x in items if x["st"] != "done"][:TODO_TO_DISPLAY]
-        items = opened + [x for x in items if x["st"] == "done"][: max(0, min(8, TODO_TO_DISPLAY - len(opened)))]
+        all_open = [x for x in items if x["st"] != "done"]
+        opened = all_open[:limit]
+        items = opened + [x for x in items if x["st"] == "done"][: max(0, min(8, limit - len(opened)))]
         names = []
         for eid in self._todo_entities(c):
             e = self.backend.get(eid)
@@ -754,7 +767,19 @@ class Hub:
             if x["p"]:
                 o["p"] = 1
             out.append(o)
-        return {"t": "todo", "e": E.todo_key(c), "cn": names, "ce": self._todo_entities(c), "l": out}
+        msg = {"t": "todo", "e": E.todo_key(c), "cn": names, "ce": self._todo_entities(c), "l": out,
+               "o": len(all_open)}
+        # Too big for the display: leave out done items first, then the last open ones.
+        budget = max_bytes - 64
+        size = len(json.dumps(msg, separators=(",", ":"), ensure_ascii=False).encode())
+        while out and size > budget:
+            k = max((j for j, o in enumerate(out) if o["s"] != 0), default=len(out) - 1)
+            gone = out.pop(k)
+            size -= len(json.dumps(gone, separators=(",", ":"), ensure_ascii=False).encode()) + 1
+        sent_open = sum(1 for o in out if o["s"] == 0)
+        if len(all_open) > sent_open:
+            msg["m"] = len(all_open) - sent_open
+        return msg
 
     def refresh_todo(self, entity_id: str) -> None:
         """A list changed: send it again to the displays showing it."""
@@ -766,7 +791,7 @@ class Hub:
                 if E.drawn_kind(c["entity"], c) == "todo" and entity_id in self._todo_entities(c):
                     s.due[("todo", E.todo_key(c))] = time.time() + TODO_EVERY
                     async def send(s=s, c=c):
-                        msg = await self.todo_msg(c)
+                        msg = await self.todo_msg(c, s.todo_items, s.max_msg)
                         if self.sessions.get(s.id) is s:
                             s.send(msg)
                     try:

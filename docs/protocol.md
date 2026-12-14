@@ -30,6 +30,11 @@ is a whole page; `e` may be the entity and `#` and a hash, for a tile that
 adds other lists) and the `todo` message, and sends `todo` when someone
 ticks an item.
 
+Since firmware 0.12.11: `tdi` is how many to-do items a tile holds (80 on
+the 9", 12 on the small boards) and `mm` the largest message the display
+takes in bytes (32768 on the 9", 8192 on the others). Without them the hub
+sends at most 30 items in 8 KB.
+
 Since firmware 0.10.0 (protocol 5): the display takes `calendar` tiles (`w`
 4 is a whole page, `d` the days shown) and the `cal` and `signs` messages.
 
@@ -308,10 +313,14 @@ done ones. `i` the item's id, `t` title, `d` due (Unix time; for `a` 1, the
 date's midnight), `s` 0 open, 1 done, 2 done and waiting for a parent's OK,
 `p` 1 important, `c` which of the tile's lists (`cn` names, `ce` entities)
 for the colour and for ticks. Sent when the display connects, every 5
-minutes and when a list changes. At most 30.
+minutes and when a list changes. At most the display's `tdi` (30 if it
+didn't say), and fewer if the message would be bigger than its `mm`: done
+items go first, then the last open ones. `o` is how many items are open in
+all, and `m` (when some were left out) how many open ones weren't sent, so
+the tile counts them all and says "+ N more".
 
 ```json
-{"t":"todo","e":"todo.had_sam_school","cn":["Schoolwork"],"ce":["todo.had_sam_school"],"l":[{"i":"b2f1","t":"Maths worksheet","d":1797235200,"a":1,"s":0,"c":0,"p":1}]}
+{"t":"todo","e":"todo.had_sam_school","cn":["Schoolwork"],"ce":["todo.had_sam_school"],"l":[{"i":"b2f1","t":"Maths worksheet","d":1797235200,"a":1,"s":0,"c":0,"p":1}],"o":1}
 ```
 
 **signs** (protocol 5): the signs on now for this display, oldest first;
