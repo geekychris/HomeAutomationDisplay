@@ -155,6 +155,17 @@ class MockBackend(Backend):
         for entity_id, (state, attrs) in copy.deepcopy(HOUSE).items():
             self._set(entity_id, state, {**attrs, **extras.get(entity_id, {})})
         self._set("calendar.family", "off", {"friendly_name": "Family"})
+        today = datetime.now().astimezone().date()
+        self._todo = {"todo.chores": [
+            {"uid": "c1", "summary": "Empty the dishwasher", "status": "needs_action", "due": (today - timedelta(days=1)).isoformat()},
+            {"uid": "c2", "summary": "Maths worksheet p. 12", "status": "needs_action", "due": today.isoformat()},
+            {"uid": "c3", "summary": "Feed the cat", "status": "needs_action",
+             "due": datetime.combine(today, datetime.min.time()).astimezone().replace(hour=18).isoformat()},
+            {"uid": "c4", "summary": "Read chapter 4", "status": "needs_action", "due": (today + timedelta(days=2)).isoformat()},
+            {"uid": "c5", "summary": "Tidy your room", "status": "needs_action"},
+            {"uid": "c6", "summary": "Spelling list", "status": "completed"},
+        ]}
+        self._set("todo.chores", "5", {"friendly_name": "Chores"})
 
     async def start(self) -> None:
         if self._tick > 0:
@@ -166,8 +177,20 @@ class MockBackend(Backend):
 
     # ------------------------------------------------------------ services
 
+    async def todo_items(self, entity_id: str) -> list[dict]:
+        return copy.deepcopy(self._todo.get(entity_id, []))
+
     async def call_service(self, domain: str, service: str, data: dict) -> None:
         entity_id = data.get("entity_id")
+        if domain == "todo" and service == "update_item" and entity_id in self._todo:
+            items = self._todo[entity_id]
+            it = next((x for x in items if data.get("item") in (x["uid"], x["summary"])), None)
+            if not it:
+                raise ValueError(f"no item {data.get('item')} in {entity_id}")
+            it["status"] = data.get("status", it["status"])
+            log.info("mock: %s %s -> %s", entity_id, it["summary"], it["status"])
+            self._set(entity_id, str(sum(x["status"] == "needs_action" for x in items)), dict(self.get(entity_id).attributes))
+            return
         e = self.get(entity_id)
         if not e or e.domain != domain:
             raise ValueError(f"no entity {entity_id} in domain {domain}")

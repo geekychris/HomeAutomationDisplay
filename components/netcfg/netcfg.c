@@ -464,7 +464,7 @@ static void start_http(void)
     cfg.lru_purge_enable = true;
     cfg.recv_wait_timeout = 5;
     cfg.send_wait_timeout = 5;
-    cfg.max_uri_handlers = 12;          // room for other components' pages (netcfg_httpd)
+    cfg.max_uri_handlers = 24;          // room for other components' pages (netcfg_httpd)
     if (httpd_start(&srv, &cfg) != ESP_OK) { ESP_LOGE(TAG, "httpd failed"); return; }
     s_httpd = srv;
     const httpd_uri_t u[] = {

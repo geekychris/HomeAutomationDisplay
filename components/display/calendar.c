@@ -125,7 +125,7 @@ static void draw_compact(lv_obj_t *b, int n, uint32_t now)
         progress(b, (int)((now - cur->s) * 100 / (cur->e - cur->s ? cur->e - cur->s : 1)), PX(5));
         hm(cur->e, t, sizeof(t));
         left_text(cur->e - now, l, sizeof(l));
-        snprintf(line, sizeof(line), "until %s · %s left", t, l);
+        snprintf(line, sizeof(line), "until %s - %s left", t, l);
         text(b, line, UI.small, C_MUTED);
     }
     if (next) {
@@ -141,7 +141,7 @@ static void draw_compact(lv_obj_t *b, int n, uint32_t now)
             lv_obj_set_width(ti, LV_PCT(100));
             lv_label_set_long_mode(ti, LV_LABEL_LONG_DOT);
             left_text(next->s - now, l, sizeof(l));
-            snprintf(line, sizeof(line), "at %s · in %s", t, l);
+            snprintf(line, sizeof(line), "at %s - in %s", t, l);
             text(b, line, UI.small, C_MUTED);
         }
     }
@@ -202,7 +202,7 @@ static void draw_list(lv_obj_t *b, int n, uint32_t now, int days, bool big)
             char l[24];
             if (on && !e->allday) {
                 left_text(e->e - now, l, sizeof(l));
-                snprintf(line, sizeof(line), "%s%s%s left", e->loc, e->loc[0] ? " · " : "", l);
+                snprintf(line, sizeof(line), "%s%s%s left", e->loc, e->loc[0] ? " - " : "", l);
             } else {
                 snprintf(line, sizeof(line), "%s", e->loc);
             }
@@ -239,7 +239,7 @@ void calendar_draw(lv_obj_t *b, const char *entity, int span, int days, bool big
     if (!s_ev && !(s_ev = malloc(sizeof(hub_event_t) * HUB_CAL_EVENTS))) return;
     memset(s_names, 0, sizeof(s_names));
     const int n = hub_cal_events(entity, s_ev, HUB_CAL_EVENTS, s_names);
-    if (n < 0) { text(b, "Loading…", UI.small, C_MUTED); return; }
+    if (n < 0) { text(b, "Loading...", UI.small, C_MUTED); return; }
     if (!netcfg_time_valid()) { text(b, "Waiting for the time", UI.small, C_MUTED); return; }
     const uint32_t now = (uint32_t)time(NULL);
     if (span <= 1 && !big) draw_compact(b, n, now);

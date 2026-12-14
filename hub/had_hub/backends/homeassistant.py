@@ -349,6 +349,15 @@ class HomeAssistantBackend(Backend):
             "target": {"entity_id": entity_id}, "return_response": True}) or {}
         return ((result.get("response") or {}).get(entity_id) or {}).get("events") or []
 
+    async def todo_items(self, entity_id: str) -> list[dict]:
+        if not self._connected:
+            raise ConnectionError("not connected to Home Assistant")
+        result = await self._command({
+            "type": "call_service", "domain": "todo", "service": "get_items",
+            "service_data": {"status": ["needs_action", "completed"]},
+            "target": {"entity_id": entity_id}, "return_response": True}) or {}
+        return ((result.get("response") or {}).get(entity_id) or {}).get("items") or []
+
     async def fire_event(self, event: str, data: dict) -> None:
         await self._command({"type": "fire_event", "event_type": event, "event_data": data})
 

@@ -61,8 +61,10 @@ esp_err_t board_audio_begin(int rate)
 esp_err_t board_audio_write(const int16_t *mono, size_t n, int vol)
 {
     if (!s_tx) return ESP_ERR_INVALID_STATE;
-    // Loudness follows the square of the setting, which sounds more even.
-    const int32_t gain = vol <= 0 ? 0 : vol >= 100 ? 10000 : vol * vol;
+    // Loudness follows the square of the setting, which sounds more even;
+    // 100 is the board's loudest safe output (a_max).
+    const int32_t top = BOARD.a_max ? BOARD.a_max * 100 : 10000;
+    const int32_t gain = vol <= 0 ? 0 : (vol >= 100 ? 10000 : vol * vol) * top / 10000;
     int16_t out[256 * 2];
     while (n) {
         const size_t k = n > 256 ? 256 : n;

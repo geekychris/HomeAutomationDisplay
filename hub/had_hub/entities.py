@@ -33,6 +33,7 @@ docs/extending.md.
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -95,6 +96,7 @@ KIND_BY_DOMAIN = {
     "device_tracker": "sensor",
     "weather": "weather",
     "calendar": "calendar",
+    "todo": "todo",
     "sun": "sensor",
     "update": "sensor",
     "climate": "climate",
@@ -112,11 +114,11 @@ KIND_BY_DOMAIN = {
 # Domains whose state is a number, so a tile can draw them as a graph or gauge.
 NUMERIC_DOMAINS = {"sensor", "input_number", "number", "counter", "stock", "fx"}
 # Tiles two columns wide by default (a full row on the 2.8" screen).
-WIDE_BY_DEFAULT = {"climate", "weather", "media", "graph", "calendar"}
+WIDE_BY_DEFAULT = {"climate", "weather", "media", "graph", "calendar", "todo"}
 # What firmware older than protocol 2 gets instead of the newer kinds.
 OLD_KIND = {"weather": "sensor", "media": "sensor", "graph": "sensor", "gauge": "sensor"}
 # Kinds that need a newer protocol: left out of the layout for older firmware.
-MIN_PROTO = {"calc": 3, "speaker": 3, "clock": 3, "messages": 4, "calendar": 5, "signs": 6}
+MIN_PROTO = {"calc": 3, "speaker": 3, "clock": 3, "messages": 4, "calendar": 5, "signs": 6, "todo": 8}
 # The hub's tools: entity -> the kind the display draws.
 TOOL_KINDS = {"tool.calculator": "calc", "tool.speaker": "speaker", "tool.clock": "clock",
               "tool.messages": "messages", "tool.signs": "signs"}
@@ -271,6 +273,17 @@ def drawn_kind(entity_id: str, cfg: dict) -> str | None:
     return tile_kind(entity_id)
 
 
+def todo_key(cfg: dict) -> str:
+    """What a to-do tile's items are sent under: its entity, or, for a tile
+    that adds other lists or leaves done items off, the entity and a short
+    hash, so it doesn't share its items with a plain tile for that list."""
+    if not cfg.get("also") and cfg.get("done") is not False:
+        return cfg["entity"]
+    import hashlib
+    h = hashlib.sha1(json.dumps([cfg.get("also") or [], cfg.get("done")]).encode()).hexdigest()[:6]
+    return f"{cfg['entity']}#{h}"
+
+
 def tile_def(entity_id: str, e: EntityState | None, cfg: dict, proto: int = 2) -> dict | None:
     """The tile as it appears in a layout message. None if no tile kind fits.
     `e` is None when the backend does not (yet) know the entity: the tile is
@@ -293,6 +306,10 @@ def tile_def(entity_id: str, e: EntityState | None, cfg: dict, proto: int = 2) -
         if cfg.get("page"):
             t["w"] = 4                  # the whole page
         t["d"] = int(cfg.get("days") or 1)
+    if kind == "todo":
+        if cfg.get("page"):
+            t["w"] = 4
+        t["e"] = todo_key({**cfg, "entity": entity_id})
     if kind == "graph":
         t["h"] = int(cfg.get("hours") or W.DEFAULT_HOURS)
     elif kind == "gauge":
@@ -407,7 +424,8 @@ def state_msg(entity_id: str, e: EntityState | None, cfg: dict | None = None) ->
     """The live state of one tile, as sent to a display."""
     cfg = cfg or {}
     kind = tile_kind(entity_id)
-    m = {"t": "state", "e": entity_id, "ok": bool(e and e.available)}
+    m = {"t": "state", "e": todo_key({**cfg, "entity": entity_id}) if kind == "todo" else entity_id,
+         "ok": bool(e and e.available)}
     if not m["ok"]:
         return m
     a, d = e.attributes, e.domain

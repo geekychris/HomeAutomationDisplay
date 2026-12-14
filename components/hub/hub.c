@@ -27,8 +27,9 @@ static const char *TAG = "hub";
 
 void hub_web_start(void);         // hub_web.c
 
-#define PROTO        7           // 2: graph, gauge, weather and media tiles, wide tiles; 3: calc tiles, alerts;
-                                    // 4: messages; 5: calendars, signs; 6: signs tiles; 7: ready-made signs
+#define PROTO        8           // 2: graph, gauge, weather and media tiles, wide tiles; 3: calc tiles, alerts;
+                                    // 4: messages; 5: calendars, signs; 6: signs tiles; 7: ready-made signs;
+                                    // 8: to-do lists
 #define MAX_MSG      8192           // a full layout is ~3 KB
 #define REDISCOVER_S 30             // offline this long: ask mDNS again (the hub may have moved)
 
@@ -158,12 +159,14 @@ static float num_or(const cJSON *j, float dflt)
 static void on_screen(const cJSON *j);
 
 static void cal_forget(void);
+static void todo_forget(void);
 static void presets_from(const cJSON *sp);
 
 static void on_layout(const cJSON *m)
 {
     hub_lock();
     cal_forget();                       // the hub sends each calendar tile's events again
+    todo_forget();                      // and each to-do tile's items
     presets_from(cJSON_GetObjectItem(m, "sp"));
     hub_layout_t *L = &s_layout;
     const uint32_t gen = L->gen + 1;
@@ -195,6 +198,7 @@ static void on_layout(const cJSON *m)
             else if (!strcmp(k, "clock"))   T->kind = HUB_BUTTON;
             else if (!strcmp(k, "messages")) T->kind = HUB_BUTTON;
             else if (!strcmp(k, "calendar")) T->kind = HUB_CALENDAR;
+            else if (!strcmp(k, "todo"))     T->kind = HUB_TODO;
             else if (!strcmp(k, "signs"))    T->kind = HUB_BUTTON;
             else continue;              // a kind this firmware does not know: skip it
             T->tool = !strcmp(k, "calc") ? HUB_TOOL_CALC : !strcmp(k, "speaker") ? HUB_TOOL_SPEAKER
@@ -221,7 +225,7 @@ static void on_layout(const cJSON *m)
                 }
             }
             const float w = num_or(cJSON_GetObjectItem(t, "w"), 1);
-            T->span = w >= 4 && T->kind == HUB_CALENDAR ? 4 : w >= 2 ? 2 : 1;
+            T->span = w >= 4 && (T->kind == HUB_CALENDAR || T->kind == HUB_TODO) ? 4 : w >= 2 ? 2 : 1;
             T->days = (uint8_t)num_or(cJSON_GetObjectItem(t, "d"), 1);
             if (T->kind == HUB_CLIMATE) T->span = 2;    // older hubs do not say
             const char *ic = cJSON_GetStringValue(cJSON_GetObjectItem(t, "ic"));
@@ -705,6 +709,91 @@ static void cal_forget(void)
     s_cs->seq++;
 }
 
+// ---------------------------------------------------------------- to-do lists
+
+typedef struct {
+    char       e[HUB_ENTITY_LEN];
+    char       names[4][24];
+    char       lists[4][HUB_ENTITY_LEN];
+    hub_todo_t it[HUB_TODO_ITEMS];
+    int        n;
+} todo_list_t;
+typedef struct {
+    todo_list_t l[HUB_MAX_TODOS];
+    int         n;
+    uint32_t    seq;
+} todos_t;
+static todos_t *s_todo;
+
+static void on_todo(const cJSON *m)
+{
+    const char *e = cJSON_GetStringValue(cJSON_GetObjectItem(m, "e"));
+    if (!s_todo || !e) return;
+    hub_lock();
+    int k = 0;
+    while (k < s_todo->n && strcmp(s_todo->l[k].e, e)) k++;
+    if (k == HUB_MAX_TODOS) k = 0;                  // more to-do tiles than room: the first gives way
+    if (k == s_todo->n) s_todo->n++;
+    todo_list_t *L = &s_todo->l[k];
+    memset(L, 0, sizeof(*L));
+    snprintf(L->e, sizeof(L->e), "%s", e);
+    int i = 0;
+    const cJSON *j;
+    cJSON_ArrayForEach(j, cJSON_GetObjectItem(m, "cn")) {
+        if (i >= 4) break;
+        copy_str(L->names[i++], 24, j);
+    }
+    i = 0;
+    cJSON_ArrayForEach(j, cJSON_GetObjectItem(m, "ce")) {
+        if (i >= 4) break;
+        copy_str(L->lists[i++], HUB_ENTITY_LEN, j);
+    }
+    if (!L->lists[0][0]) snprintf(L->lists[0], HUB_ENTITY_LEN, "%s", e);
+    cJSON_ArrayForEach(j, cJSON_GetObjectItem(m, "l")) {
+        if (L->n >= HUB_TODO_ITEMS) break;
+        hub_todo_t *T = &L->it[L->n];
+        copy_str(T->id, sizeof(T->id), cJSON_GetObjectItem(j, "i"));
+        copy_str(T->t, sizeof(T->t), cJSON_GetObjectItem(j, "t"));
+        if (!T->id[0]) continue;
+        T->due = u32_of(cJSON_GetObjectItem(j, "d"), 0);
+        T->st = (uint8_t)num_or(cJSON_GetObjectItem(j, "s"), 0);
+        T->c = (uint8_t)num_or(cJSON_GetObjectItem(j, "c"), 0) & 3;
+        T->allday = num_or(cJSON_GetObjectItem(j, "a"), 0) != 0;
+        T->prio = num_or(cJSON_GetObjectItem(j, "p"), 0) != 0;
+        L->n++;
+    }
+    s_todo->seq++;
+    hub_unlock();
+}
+
+int hub_todo_items(const char *entity, hub_todo_t *out, int max, char names[4][24],
+                   char lists[4][HUB_ENTITY_LEN])
+{
+    if (!s_todo) return -1;
+    int n = -1;
+    hub_lock();
+    for (int k = 0; k < s_todo->n; k++) {
+        const todo_list_t *L = &s_todo->l[k];
+        if (strcmp(L->e, entity)) continue;
+        n = L->n < max ? L->n : max;
+        memcpy(out, L->it, sizeof(hub_todo_t) * n);
+        if (names) memcpy(names, L->names, sizeof(L->names));
+        if (lists) memcpy(lists, L->lists, sizeof(L->lists));
+    }
+    hub_unlock();
+    return n;                                       // -1: nothing received yet
+}
+
+uint32_t hub_todo_seq(void) { return s_todo ? s_todo->seq : 0; }
+
+// With the lock held.
+static void todo_forget(void)
+{
+    if (!s_todo) return;
+    s_todo->n = 0;
+    s_todo->seq++;
+}
+
 static void on_signs(const cJSON *m)
 {
     if (!s_cs) return;
@@ -840,6 +929,8 @@ static void on_message(const char *text)
         on_alert(m);
     } else if (!strcmp(t, "cal")) {
         on_cal(m);
+    } else if (!strcmp(t, "todo")) {
+        on_todo(m);
     } else if (!strcmp(t, "signs")) {
         on_signs(m);
     } else if (!strcmp(t, "msgs")) {
@@ -1024,6 +1115,26 @@ bool hub_mode(const char *entity, const char *mode)
     return true;
 }
 
+bool hub_todo_set(const char *list, const char *id, bool done)
+{
+    if (!s_ws || !esp_websocket_client_is_connected(s_ws) || !s_todo) return false;
+    if (strpbrk(id, "\"\\") || strpbrk(list, "\"\\")) return false;     // not sent as JSON as it is
+    char buf[200];
+    const int n = snprintf(buf, sizeof(buf), "{\"t\":\"todo\",\"e\":\"%s\",\"i\":\"%s\",\"a\":\"%s\"}",
+                           list, id, done ? "done" : "open");
+    if (n >= (int)sizeof(buf) || esp_websocket_client_send_text(s_ws, buf, n, pdMS_TO_TICKS(300)) < 0) return false;
+    // The guess: every tile showing that item, at once.
+    hub_lock();
+    for (int k = 0; k < s_todo->n; k++) {
+        todo_list_t *L = &s_todo->l[k];
+        for (int i = 0; i < L->n; i++)
+            if (!strcmp(L->it[i].id, id) && !strcmp(L->lists[L->it[i].c], list)) L->it[i].st = done ? 1 : 0;
+    }
+    s_todo->seq++;
+    hub_unlock();
+    return true;
+}
+
 bool hub_press(const char *entity)
 {
     return send_act(entity, "press", NULL);         // nothing to guess: the hub's state says if it runs
@@ -1186,9 +1297,11 @@ esp_err_t hub_start(void)
     if (!s_layout_p) return ESP_ERR_NO_MEM;
     s_msgs = heap_caps_calloc(1, sizeof(msgs_t), MALLOC_CAP_SPIRAM);
     s_cs = heap_caps_calloc(1, sizeof(calsigns_t), MALLOC_CAP_SPIRAM);
+    s_todo = heap_caps_calloc(1, sizeof(todos_t), MALLOC_CAP_SPIRAM);
 #else
     s_msgs = calloc(1, sizeof(msgs_t));
     s_cs = calloc(1, sizeof(calsigns_t));
+    s_todo = calloc(1, sizeof(todos_t));
 #endif
     if (!s_cs) ESP_LOGW(TAG, "no memory for calendars and signs");
     if (!s_msgs) ESP_LOGW(TAG, "no memory for messages: the list stays empty");

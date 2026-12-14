@@ -8,6 +8,8 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_ili9341.h"
 #include "esp_lcd_st7796.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_lvgl_port.h"
 
@@ -135,3 +137,11 @@ void board_backlight_level(int pct)
     s_level = pct < 0 ? 0 : pct > 100 ? 100 : pct;
     set_duty(s_level);
 }
+
+int board_backlight_get(void) { return s_level; }
+void board_backlight_cycle(void) { set_duty(0); vTaskDelay(pdMS_TO_TICKS(500)); set_duty(s_level); }
+esp_err_t board_lcd_wake(void) { return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t board_screen_copy(lv_display_t *d, void *dst, size_t len) { return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t board_lcd_reinit(void) { return ESP_ERR_NOT_SUPPORTED; }
+board_lcd_state_t board_lcd_state(void) { return (board_lcd_state_t){ 0 }; }
+void board_lcd_refresh(void) {}

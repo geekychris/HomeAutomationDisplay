@@ -19,7 +19,7 @@ class KindTests(unittest.TestCase):
     def test_every_domain_has_a_kind_the_firmware_knows(self):
         self.assertEqual(set(E.KIND_BY_DOMAIN.values()),
                          {"light", "switch", "sensor", "climate", "button", "weather", "media", "calc",
-                          "calendar"})
+                          "calendar", "todo"})
         # Protocol 1 firmware gets only the first kinds; calc needs protocol 3.
         self.assertEqual({E.OLD_KIND.get(k, k) for k in E.KIND_BY_DOMAIN.values() if k not in E.MIN_PROTO},
                          {"light", "switch", "sensor", "climate", "button"})
@@ -104,7 +104,7 @@ class MockHouseTests(unittest.IsolatedAsyncioTestCase):
     def test_every_mock_entity_renders(self):
         b = MockBackend(tick=0, seed=1)
         for e in b.states().values():
-            self.assertIsNotNone(E.tile_def(e.entity_id, e, {}, proto=5), e.entity_id)
+            self.assertIsNotNone(E.tile_def(e.entity_id, e, {}, proto=8), e.entity_id)
             self.assertTrue(E.state_msg(e.entity_id, e)["ok"], e.entity_id)
 
 

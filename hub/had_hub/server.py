@@ -12,6 +12,7 @@ needs: /ws, and the virtual display page.
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import hashlib
 import json
 import logging
@@ -25,6 +26,7 @@ from aiohttp import WSMsgType, web
 from . import __version__
 from . import entities as E
 from . import calendars as C
+from . import todos as T
 from . import firmware as F
 from . import messages as M
 from . import scenes as S
@@ -60,6 +62,8 @@ EXPIRE_TICK = 10
 RULES_EVERY = 30
 CAL_TO_DISPLAY = 24
 CAL_EVERY = 300
+TODO_TO_DISPLAY = 30
+TODO_EVERY = 300
 MAX_SIGNS = 4
 # Reasons a display gives for its last start that mean it crashed or hung.
 CRASHES = {"panic": "a crash", "task_wdt": "a hang (watchdog)", "int_wdt": "a hang (watchdog)",
@@ -129,16 +133,20 @@ class Hub:
                  firmware: F.Firmware | None = None, auto_update: bool = False,
                  fetch_firmware: bool = False, radio: list[dict] | None = None,
                  messages: M.Messages | None = None, mqtt=None,
-                 calendars: C.Calendars | None = None) -> None:
+                 calendars: C.Calendars | None = None, todos: T.Todos | None = None) -> None:
         self.backend = backend
         self.messages = messages or M.Messages(None)
         self.calendars = calendars or C.Calendars(None)
         self.calendars.tz_name = backend.time_zone
+        self.todos = todos or T.Todos(None)
+        self.todos.tz_name = backend.time_zone
         self._signs_sent: dict[str, str] = {}      # display -> the signs message last sent
         feeds = getattr(backend, "feeds", None)
         if feeds is not None:                       # pushed calendars are entities too
             for eid in self.calendars.pushed:
                 feeds.put_state(self.calendars.pushed_state(eid), notify=False)
+            for eid in self.todos.pushed:
+                feeds.put_state(self.todos.pushed_state(eid), notify=False)
         self.mqtt = mqtt
         if mqtt:
             mqtt.hub = self
@@ -349,6 +357,10 @@ class Hub:
                 if s.proto < 5:
                     continue
                 key, every, make = ("cal", eid), CAL_EVERY, (lambda c=c: self.cal_msg(c))
+            elif kind == "todo":
+                if s.proto < 8:
+                    continue
+                key, every, make = ("todo", E.todo_key(c)), TODO_EVERY, (lambda c=c: self.todo_msg(c))
             else:
                 continue
             if only_due and s.due.get(key, 0) > now:
@@ -371,6 +383,8 @@ class Hub:
         self._screen_follow(e)
         if e.entity_id.startswith("calendar.") and e.entity_id not in self.calendars.pushed:
             self.refresh_calendar(e.entity_id)       # an event started or ended, or the calendar changed
+        if e.entity_id.startswith("todo.") and e.entity_id not in self.todos.pushed:
+            self.refresh_todo(e.entity_id)           # Home Assistant's count of open items changed
         for s in list(self.sessions.values()):
             for c in self.registry.tiles(s.id):
                 if c["entity"] == e.entity_id:
@@ -506,6 +520,8 @@ class Hub:
                 s.send({"t": "error", "msg": E.clip(str(err), 80)})
                 cfg = next(c for c in self.registry.tiles(s.id) if c["entity"] == entity_id)
                 s.send(E.state_msg(entity_id, self.backend.get(entity_id), cfg))
+        elif t == "todo":
+            await self._todo_from_display(s, m)
         elif t in ("scene", "scene_save"):
             scene_id = m.get("s")
             strip = dict(self.registry.display_scenes(s.id))
@@ -697,12 +713,137 @@ class Hub:
             for c in self.registry.tiles(s.id):
                 if E.drawn_kind(c["entity"], c) == "calendar" and entity_id in self._cal_entities(c):
                     s.due.pop(("cal", c["entity"]), None)
-
                     async def send(s=s, c=c):
                         msg = await self.cal_msg(c)
                         if self.sessions.get(s.id) is s:
                             s.send(msg)
                     asyncio.ensure_future(send())
+
+    # ------------------------------------------------------------ to-do lists
+
+    def _todo_entities(self, c: dict) -> list[str]:
+        return [c["entity"]] + [x for x in c.get("also", []) if x != c["entity"]]
+
+    async def todo_msg(self, c: dict) -> dict:
+        """A to-do tile's items: open ones by due date, then done ones (unless
+        the tile leaves them off), at most TODO_TO_DISPLAY. c in each item is
+        the tile index of its list (its colour on the display). Done items
+        older than two days are left out."""
+        now = time.time()
+        items = []
+        for i, eid in enumerate(self._todo_entities(c)):
+            for it in await self.todos.items(self.backend, eid):
+                if it["st"] == "done" and (c.get("done") is False or now - (it.get("done_at") or now) > 2 * 86400):
+                    continue
+                items.append({**it, "ci": i})
+        items = T.order(items)
+        opened = [x for x in items if x["st"] != "done"][:TODO_TO_DISPLAY]
+        items = opened + [x for x in items if x["st"] == "done"][: max(0, min(8, TODO_TO_DISPLAY - len(opened)))]
+        names = []
+        for eid in self._todo_entities(c):
+            e = self.backend.get(eid)
+            names.append(E.clip(e.name if e else eid.split(".", 1)[1], 23))
+        st = {"open": 0, "done": 1, "checking": 2}
+        out = []
+        for x in items:
+            o = {"i": T.short_id(x["id"]), "t": x["t"], "s": st[x["st"]], "c": x["ci"]}
+            if x["due"] is not None:
+                o["d"] = int(x["due"])
+                if x["allday"]:
+                    o["a"] = 1
+            if x["p"]:
+                o["p"] = 1
+            out.append(o)
+        return {"t": "todo", "e": E.todo_key(c), "cn": names, "ce": self._todo_entities(c), "l": out}
+
+    def refresh_todo(self, entity_id: str) -> None:
+        """A list changed: send it again to the displays showing it."""
+        self.todos.invalidate(entity_id)
+        for s in list(self.sessions.values()):
+            if s.proto < 8:
+                continue
+            for c in self.registry.tiles(s.id):
+                if E.drawn_kind(c["entity"], c) == "todo" and entity_id in self._todo_entities(c):
+                    s.due[("todo", E.todo_key(c))] = time.time() + TODO_EVERY
+                    async def send(s=s, c=c):
+                        msg = await self.todo_msg(c)
+                        if self.sessions.get(s.id) is s:
+                            s.send(msg)
+                    try:
+                        asyncio.get_running_loop().create_task(send())
+                    except RuntimeError:    # no event loop (a test calling this directly)
+                        pass
+
+    def pushed_todo(self, name: str, data) -> str:
+        entity_id = self.todos.push(name, data)
+        self.backend.feeds.put_state(self.todos.pushed_state(entity_id))
+        self.refresh_todo(entity_id)
+        return entity_id
+
+    async def tick_todo(self, entity_id: str, sid: str, action: str, display: str = "", display_name: str = "") -> None:
+        """An item ticked (action "done") or unticked ("open") on a display."""
+        it = self.todos.find(entity_id, sid)
+        if not it:
+            raise E.ActionError("that item has gone")
+        status = "done" if action == "done" else "open"
+        rev = self.todos.tick(entity_id, it["id"], status)
+        log.info("to-do %s: %r %s on %s", entity_id, it["t"], status, display or "?")
+        if entity_id in self.todos.pushed:
+            self.backend.feeds.put_state(self.todos.pushed_state(entity_id))
+            ev = {"item": it["id"], "action": status, "rev": rev, "display": display,
+                  "display_name": display_name,
+                  "at": dt.datetime.now(self.todos.tz).isoformat(timespec="seconds")}
+            if self.mqtt:
+                self.mqtt.publish(f"{self.mqtt.prefix}/todo/{entity_id[len(T.PUSHED):]}/event", json.dumps(ev))
+            try:
+                await self.backend.fire_event("had_todo", {**ev, "list": entity_id})
+            except Exception as err:
+                log.warning("had_todo event: %s", err)
+        else:
+            await self.backend.call_service("todo", "update_item", {
+                "entity_id": entity_id, "item": it["id"],
+                "status": "completed" if status == "done" else "needs_action"})
+        self.refresh_todo(entity_id)
+
+    async def _todo_from_display(self, s: DisplaySession, m: dict) -> None:
+        entity_id = m.get("e")
+        on = {x for c in self.registry.tiles(s.id) if E.drawn_kind(c["entity"], c) == "todo"
+              for x in self._todo_entities(c)}
+        if entity_id not in on:
+            s.send({"t": "error", "msg": f"{entity_id} is not on this display"})
+            return
+        name = self.display_names().get(s.id) or s.hello.get("name", "")
+        try:
+            await self.tick_todo(entity_id, str(m.get("i") or ""), m.get("a"), s.id, name)
+        except Exception as err:
+            log.warning("%s: to-do %s failed: %s", s.id, entity_id, err)
+            s.send({"t": "error", "msg": E.clip(str(err), 80)})
+            self.refresh_todo(entity_id)            # undo the display's guess
+
+    async def api_todos(self, request: web.Request) -> web.Response:
+        out = []
+        for eid, e in self.backend.states().items():
+            if eid.startswith("todo."):
+                out.append({"entity": eid, "name": e.name, "pushed": eid in self.todos.pushed, "open": e.state})
+        return web.json_response({"lists": sorted(out, key=lambda x: x["name"].lower())})
+
+    async def api_todo_items(self, request: web.Request) -> web.Response:
+        eid = request.match_info["entity_id"]
+        return web.json_response({"entity": eid, "items": await self.todos.items(self.backend, eid)})
+
+    async def api_todo_push(self, request: web.Request) -> web.Response:
+        try:
+            eid = self.pushed_todo(request.match_info["name"], await self._json(request))
+        except ConfigError as err:
+            return web.json_response({"error": str(err)}, status=400)
+        return web.json_response({"entity": eid, "items": len(self.todos.pushed[eid]["items"])})
+
+    async def api_todo_push_delete(self, request: web.Request) -> web.Response:
+        eid = T.PUSHED + T.list_key(request.match_info["name"])
+        if not self.todos.remove_pushed(eid):
+            return web.json_response({"error": "no such pushed list"}, status=404)
+        self.backend.feeds.drop_state(eid)
+        return web.json_response({"ok": True})
 
     def signs_msg(self, display_id: str, now: float | None = None) -> dict:
         """The signs on now for this display, oldest first (it shows the last)."""
@@ -1505,6 +1646,10 @@ def make_app(hub: Hub) -> web.Application:
         web.put("/api/calendars/rules", hub.api_calendar_rules),
         web.get("/api/calendars/{entity_id}/events", hub.api_calendar_events),
         web.put("/api/calendars/push/{name}", hub.api_calendar_push),
+        web.get("/api/todos", hub.api_todos),
+        web.get("/api/todos/{entity_id}/items", hub.api_todo_items),
+        web.put("/api/todos/push/{name}", hub.api_todo_push),
+        web.delete("/api/todos/push/{name}", hub.api_todo_push_delete),
         web.delete("/api/calendars/push/{name}", hub.api_calendar_push_delete),
         web.post("/api/messages", hub.api_message_post),
         web.delete("/api/messages", hub.api_message_delete),

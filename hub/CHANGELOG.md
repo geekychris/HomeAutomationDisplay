@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.12.10
+
+- **To-do lists** ([docs/todos.md](../docs/todos.md)): Home Assistant
+  `todo.*` entities, and lists pushed over MQTT on `had/todo/<name>`
+  (`todo.had_<name>`, see [docs/todo-service.md](../docs/todo-service.md)).
+  - Normal, wide and whole-page tiles; tap an item to tick it.
+  - Up to three more lists on one tile.
+- **Speaking a message pops it up** unless `popup` is false, so `--speak`
+  works on info messages.
+- Firmware 0.12.10 (9" panel):
+  - fixes a crash when adding an alarm (the screen task's stack was too
+    small);
+  - the touch controller recovers when it stops answering;
+  - no more runtime screen re-initialisation (it could leave the screen
+    frozen until unplugged); `/api/screen` reports touch counters.
+- `scripts/had.py`, and `had-send.py calendar`.
+
 ## 0.11.1
 
 - Up to 16 radio stations (was 8). Displays with older firmware show

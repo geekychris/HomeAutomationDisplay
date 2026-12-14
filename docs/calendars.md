@@ -60,6 +60,11 @@ curl -X DELETE http://<hub>:8390/api/calendars/push/studio
 
 Each push replaces the whole calendar, with up to 200 events.
 
+From a laptop, `scripts/had-send.py calendar` (or the menu,
+`scripts/had.py`) adds and removes events one at a time, or loads an
+`.ics` file, and pushes the result through Home Assistant. See
+[sending](sending.md#from-the-command-line-scriptshad-sendpy).
+
 An event's `start` and `end` can be any of:
 
 - an ISO date-time; without an offset, the house's time zone is used;
