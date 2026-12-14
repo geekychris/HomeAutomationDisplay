@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.11
+
+- **Long to-do lists:** the 9" (firmware 0.12.11) gets up to 80 items a
+  tile, not 30. A list longer than a display holds ends with "+ N more not
+  shown", and the tile's counts include every open item. The hub trims a
+  list to the message size the display takes.
+
 ## 0.12.10
 
 - **To-do lists** ([docs/todos.md](../docs/todos.md)): Home Assistant
