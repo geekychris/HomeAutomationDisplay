@@ -3,14 +3,20 @@
 //
 // The 9": each new frame from hub_video_frame() becomes the picture of an
 // LVGL image, centred on black. A tap shows the controls (title, time,
-// pause, stop and volume) for a few seconds.
+// pause, stop and volume) for a few seconds. LVGL takes ~140 ms to draw a
+// full-screen picture, so while nothing is over the picture (no controls,
+// no "Loading...", no popup above the player) LVGL is held off and each
+// frame goes straight to the panel (board_video_draw, a DMA copy); with
+// something over it, LVGL draws it all, at ~7 frames a second.
 //
 // The small boards: the frames are drawn straight to the panel by video.c,
 // so this clears the screen, then stops LVGL redrawing anything (which would
 // paint over the picture) until the video ends. A tap stops it.
 #include "player.h"
+#include "board.h"
 #include "hub.h"
 #include "ui.h"
+#include "esp_log.h"
 #include <stdio.h>
 #include <string.h>
 #include "sdkconfig.h"
@@ -32,12 +38,17 @@ static lv_obj_t *s_scr, *s_img, *s_wait, *s_bar, *s_title, *s_time, *s_pause, *s
 static lv_timer_t *s_timer;
 static uint32_t s_shown_at;         // when the controls were last shown (lv_tick)
 static int s_ready_ticks;           // the small boards: ticks since opening, until LVGL holds off
+#if CONFIG_IDF_TARGET_ESP32P4
+static bool s_direct;               // the 9": LVGL held off, frames drawn straight to the panel
+static unsigned s_n_direct, s_n_lvgl;
+#endif
 
 static void close_player(void);
 
 #if BIG
 static lv_image_dsc_t s_dsc[2];
 static int s_which;
+static bool s_frame_ok;             // the last frame can be copied straight to the panel
 
 static lv_obj_t *button(lv_obj_t *parent, const char *text, lv_event_cb_t cb)
 {
@@ -111,9 +122,16 @@ static void tick(lv_timer_t *t)
         d->header.stride = stride;
         d->data_size = (uint32_t)stride * h;
         d->data = (const uint8_t *)px;
-        lv_image_set_src(s_img, d);
+        lv_image_set_src(s_img, d);                 // kept current for when LVGL draws again
         lv_obj_center(s_img);
         lv_obj_remove_flag(s_img, LV_OBJ_FLAG_HIDDEN);
+        if (s_direct) {
+            board_video_draw((UI.w - w) / 2, (UI.h - h) / 2, w, h, px);
+            s_n_direct++;
+        } else {
+            s_n_lvgl++;
+        }
+        s_frame_ok = stride == w * 2;               // a DMA copy needs rows with no padding
     }
     if (v.buffering || v.st == HUB_VIDEO_LOADING) lv_obj_remove_flag(s_wait, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(s_wait, LV_OBJ_FLAG_HIDDEN);
@@ -123,6 +141,21 @@ static void tick(lv_timer_t *t)
         if (!v.paused && lv_tick_elaps(s_shown_at) > CONTROLS_MS) show_controls(false);
     }
     if (v.paused) show_controls(true);
+    // Straight to the panel only while the picture is all there is to see.
+    lv_obj_t *top = lv_layer_top();
+    const bool clear = s_frame_ok && !lv_obj_has_flag(s_img, LV_OBJ_FLAG_HIDDEN)
+        && lv_obj_has_flag(s_bar, LV_OBJ_FLAG_HIDDEN) && lv_obj_has_flag(s_wait, LV_OBJ_FLAG_HIDDEN)
+        && lv_obj_get_index(s_scr) == (int32_t)lv_obj_get_child_count(top) - 1;
+    if (clear && !s_direct) {
+        lv_refr_now(NULL);                          // the screen as it is now (the controls gone), then hold off
+        lv_display_enable_invalidation(NULL, false);
+        s_direct = true;
+    } else if (!clear && s_direct) {
+        lv_display_enable_invalidation(NULL, true);
+        lv_obj_invalidate(lv_screen_active());
+        lv_obj_invalidate(top);
+        s_direct = false;
+    }
 #else
     // Once the black screen has been drawn, stop LVGL drawing over the video.
     if (s_ready_ticks >= 0 && ++s_ready_ticks >= 2) {
@@ -137,15 +170,18 @@ static void close_player(void)
 {
     if (!s_scr) return;
     hub_video_ui_ready(false);
-#if !BIG
-    lv_display_enable_invalidation(NULL, true);
+#if BIG
+    ESP_LOGI("player", "frames drawn: %u straight to the panel, %u by LVGL", s_n_direct, s_n_lvgl);
+    s_direct = s_frame_ok = false;
+    s_n_direct = s_n_lvgl = 0;
 #endif
+    lv_display_enable_invalidation(NULL, true);
     lv_timer_delete(s_timer);
     s_timer = NULL;
     lv_obj_delete(s_scr);
     s_scr = s_img = s_wait = s_bar = s_title = s_time = s_pause = s_vol = NULL;
     hub_video_frame_release();
-    // Everything under it, which the small boards drew over.
+    // Everything under it, which the frames drawn straight to the panel covered.
     lv_obj_invalidate(lv_screen_active());
     lv_obj_invalidate(lv_layer_top());
 }

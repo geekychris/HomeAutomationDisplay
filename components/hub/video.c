@@ -165,11 +165,21 @@ static const char *net_open(net_t *c, const char *url)
     c->h = esp_http_client_init(&cfg);
     if (!c->h) return "no memory to connect";
     if (esp_http_client_open(c->h, 0) != ESP_OK) return "cannot reach the video";
-    esp_http_client_fetch_headers(c->h);
+    // The hub answers once ffmpeg has its first output, which can take a
+    // few seconds for a slow source: wait for it, up to a point.
+    const int64_t t0 = esp_timer_get_time();
+    while (esp_http_client_fetch_headers(c->h) == -ESP_ERR_HTTP_EAGAIN) {
+        if (s_stop) return "";
+        if (esp_timer_get_time() - t0 > STALL_S * 1000000LL) return "the video took too long to start";
+    }
     const int code = esp_http_client_get_status_code(c->h);
     if (code != 200) {
-        static char m[40];
-        snprintf(m, sizeof(m), "the video: HTTP %d", code);
+        // The hub says why in a line of text ("the source said 403 Forbidden").
+        static char m[80];
+        int n = esp_http_client_read(c->h, m, sizeof(m) - 1);
+        while (n > 0 && (m[n - 1] == '\n' || m[n - 1] == ' ')) n--;
+        if (n > 0 && code >= 500) m[n] = 0;
+        else snprintf(m, sizeof(m), "the video: HTTP %d", code);
         return m;
     }
     c->last = esp_timer_get_time();

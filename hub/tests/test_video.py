@@ -93,6 +93,16 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual((t["k"], t["ic"], t["n"]), ("video", "video", "Salt"))
         self.assertIsNone(E.tile_def("video.salt", None, {}, proto=8))
 
+    def test_ffmpeg_reasons(self):
+        from had_hub.videos import ffmpeg_reason
+        self.assertEqual(ffmpeg_reason("[https @ 0x1] Error opening input: Server returned 403 Forbidden (access denied)"),
+                         "the source said 403 Forbidden")
+        self.assertEqual(ffmpeg_reason("Connection to tcp://10.0.0.9:80 failed: Connection refused"),
+                         "the hub can't reach the source")
+        self.assertEqual(ffmpeg_reason("x.mp4: Invalid data found when processing input"),
+                         "the source isn't a video ffmpeg can read")
+        self.assertEqual(ffmpeg_reason(""), "the hub could not convert the video")
+
     def test_mqtt_payload(self):
         self.assertEqual(video_payload("stop"), {"stop": True})
         self.assertEqual(video_payload("http://x/v.mp4"), {"url": "http://x/v.mp4"})
@@ -238,19 +248,19 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         await self.client.close()
         await self.files.close()
 
-    async def fetch(self, hello):
+    async def fetch(self, hello, path="/clip.mp4", status=200):
         ws = await self.client.ws_connect("/ws")
         await ws.send_json(hello)
         for _ in range(40):
             if json.loads((await ws.receive(timeout=2)).data)["t"] == "layout":
                 break
-        self.hub.video({"url": str(self.files.make_url("/clip.mp4")), "display": hello["id"]})
+        self.hub.video({"url": str(self.files.make_url(path)), "display": hello["id"]})
         for _ in range(40):
             m = json.loads((await ws.receive(timeout=2)).data)
             if m["t"] == "video":
                 break
         r = await self.client.get(m["p"])
-        self.assertEqual(r.status, 200)
+        self.assertEqual(r.status, status)
         return m, await r.read()
 
     async def test_p4_gets_sound_and_a_fitted_picture(self):
@@ -273,6 +283,12 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         frames = [n for cc, n in chunks if cc == b"00dc"]
         self.assertTrue(frames)
         self.assertLess(max(frames), 12 * 1024)          # fits the 2.8" board's frame buffer
+
+    async def test_a_source_that_fails_says_why(self):
+        # The display gets an error with a reason it can show, not an
+        # empty video it calls unplayable.
+        m, data = await self.fetch(P4, "/missing.mp4", status=502)
+        self.assertEqual(data.decode(), "the source said 404 Not Found")
 
 
 if __name__ == "__main__":

@@ -186,3 +186,26 @@ def ffmpeg_args(url: str, p: dict, start: float = 0, loop: bool = False) -> list
         args += ["-an"]
     args += ["-map_metadata", "-1", "-f", "avi", "-"]
     return args
+
+
+_REASONS = (
+    (re.compile(r"Server returned (\d{3}[^\r\n(]*)"), lambda m: "the source said " + m.group(1).strip()),
+    (re.compile(r"Connection refused|Connection timed out|Network is unreachable|Operation timed out"
+                r"|No route to host|Failed to resolve|nodename nor servname|Name or service not known"),
+     lambda m: "the hub can't reach the source"),
+    (re.compile(r"Stream ends prematurely|partial file"),
+     lambda m: "the source stopped sending (a server that can't send part of a file?)"),
+    (re.compile(r"Invalid data found|does not contain any stream|Output file .* does not contain|"
+                r"at least one of its streams received no packets"),
+     lambda m: "the source isn't a video ffmpeg can read"),
+)
+
+
+def ffmpeg_reason(stderr: str) -> str:
+    """A short reason, for a display's screen, from what ffmpeg printed when
+    it could not convert a video."""
+    for pattern, say in _REASONS:
+        m = pattern.search(stderr or "")
+        if m:
+            return say(m)[:70]
+    return "the hub could not convert the video"

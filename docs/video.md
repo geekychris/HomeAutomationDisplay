@@ -78,6 +78,11 @@ a `had_video_done` event with `display`, `name`, `state` (`end`, `stop` or
 `fail`) and `message` (why it failed). So an automation can, for example,
 turn the lights back up when the intro has finished.
 
+When the hub cannot open the video, the display and `message` say why:
+"the source said 403 Forbidden", "the hub can't reach the source", "the
+source isn't a video ffmpeg can read". The hub's log has ffmpeg's own
+words.
+
 A doorbell example: show the camera on the hall display for 30 seconds.
 
 ```yaml
@@ -148,7 +153,10 @@ PSRAM) and plays once a second's worth is in, so WiFi hiccups do not reach
 the screen. The sound is the clock: each frame is shown when its time comes,
 and a frame that would be late is skipped, so a busy moment loses a picture
 and never the sound. If the network falls behind, it says "Loading..." and
-waits.
+waits. While nothing covers the picture, each frame is copied straight to
+the screen by the P4's DMA; with the controls or a popup showing, the
+screen's usual drawing (LVGL) takes over, which manages about 7 frames a
+second at full size, until they go.
 
 The small boards hold one frame at a time (12 KB on a 2.8", 16 KB on a
 3.5") and need about 45 KB of memory free to start. If there isn't that
@@ -156,13 +164,17 @@ much, the display says so and nothing else is affected.
 
 ## Limits
 
-- **Bandwidth.** About 3-5 Mbit/s to a 9" at 20 frames a second; a busy
-  picture takes more. Lower `fps` or raise `quality` (a bigger number) for
+- **Bandwidth.** About 4-7 Mbit/s to a 9" at 20 frames a second (measured:
+  a test pattern 5, Big Buck Bunny 6.5); a busy picture takes more. Lower `fps` or raise `quality` (a bigger number) for
   a weak WiFi link.
 - **No seeking** once playing, other than `start`. Pause holds the stream
   where it is.
 - **The hub does the converting.** A Raspberry Pi 4 converts one 1080p video
   for the 9" comfortably; several at once, or 4K sources, may need a faster
   hub. Each display that plays gets its own conversion, sized for it.
+- **Sources served without range requests** (a plain web server that can
+  only send a whole file) work for files with their index at the start
+  (`ffmpeg -movflags +faststart`); an MP4 with its index at the end needs a
+  server that can send part of a file, which ordinary web servers do.
 - **HTTPS sources** are read by the hub's ffmpeg, so any certificate it
   trusts works.

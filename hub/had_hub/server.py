@@ -1471,19 +1471,33 @@ class Hub:
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         except FileNotFoundError:
             raise web.HTTPServiceUnavailable(text="ffmpeg is not installed") from None
-        resp = web.StreamResponse(headers={"Content-Type": "video/x-msvideo", "Cache-Control": "no-cache"})
-        await resp.prepare(request)
         log.info("video %s to %s as %dx%d %d fps%s", v["url"], request.remote, p["w"], p["h"], p["fps"],
                  " with sound" if p["a"] else "")
+        # Answer once ffmpeg has written something, so a source it can't
+        # open (403, a dead host, not a video) gets an error with the reason
+        # instead of an empty video. The display waits up to 15 s for this.
         try:
+            chunk = await proc.stdout.read(32768)
+        except asyncio.CancelledError:
+            proc.kill()
+            await proc.wait()
+            raise
+        if not chunk:
+            err = (await proc.stderr.read()).decode(errors="replace").strip()
+            await proc.wait()
+            log.warning("video %s: %s", v["url"], err[-300:] or "ffmpeg wrote nothing")
+            raise web.HTTPBadGateway(text=V.ffmpeg_reason(err))
+        resp = web.StreamResponse(headers={"Content-Type": "video/x-msvideo", "Cache-Control": "no-cache"})
+        try:
+            await resp.prepare(request)
             while True:
+                await resp.write(chunk)
                 chunk = await proc.stdout.read(32768)
                 if not chunk:
                     err = (await proc.stderr.read()).decode(errors="replace").strip()
                     if err:
                         log.warning("video %s: %s", v["url"], err[-300:])
                     break
-                await resp.write(chunk)
         except (ConnectionError, asyncio.CancelledError):
             pass                        # the display stopped it, or moved on
         finally:
