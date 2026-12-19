@@ -68,7 +68,7 @@ typedef union {
 } hub_extra_t;
 
 // The tile's corner symbol, from the layout's "ic".
-typedef enum { HUB_IC_POWER, HUB_IC_FAN, HUB_IC_COVER, HUB_IC_BELL, HUB_IC_LOCK, HUB_IC_PLAY, HUB_IC_CALC, HUB_IC_SPEAKER, HUB_IC_CLOCK, HUB_IC_MSG, HUB_IC_SIGN } hub_icon_t;
+typedef enum { HUB_IC_POWER, HUB_IC_FAN, HUB_IC_COVER, HUB_IC_BELL, HUB_IC_LOCK, HUB_IC_PLAY, HUB_IC_CALC, HUB_IC_SPEAKER, HUB_IC_CLOCK, HUB_IC_MSG, HUB_IC_SIGN, HUB_IC_VIDEO } hub_icon_t;
 
 // Tiles that open something on the display itself rather than act on an
 // entity: drawn as a button.
@@ -270,6 +270,35 @@ const char *hub_radio_name(int i);
 bool hub_radio_play(int i);
 void hub_radio_stop(void);
 const char *hub_radio_playing(void);                // the station playing, or ""
+
+// Video (protocol 9, docs/video.md): the hub sends a video converted for
+// this display, and video.c plays it. The screen (display/player.c) shows it
+// while hub_video_status() says it plays; a video tile is a button that asks
+// the hub for its video (hub_press()).
+typedef enum { HUB_VIDEO_IDLE, HUB_VIDEO_LOADING, HUB_VIDEO_PLAYING } hub_video_state_t;
+typedef struct {
+    hub_video_state_t st;
+    bool     buffering;             // waiting for the network
+    bool     paused;
+    bool     audio;                 // with sound
+    char     name[48];
+    uint32_t pos_s;                 // how far in, in seconds
+    int      w, h;                  // the picture
+    uint32_t seq;                   // goes up with every change
+} hub_video_t;
+void hub_video_status(hub_video_t *out);
+bool hub_video_play(const char *url, const char *name, int vol);   // vol -1: the display's own
+void hub_video_stop(void);          // stopped here, or by the hub; the hub hears "stop"
+void hub_video_pause(bool pause);
+// The 9": a newly decoded frame (RGB565, `stride` bytes a row), if there is
+// one. The screen keeps showing it until it takes the next, or calls
+// hub_video_frame_release() when it closes. Always false on the small boards,
+// which draw straight to the panel.
+bool hub_video_frame(const uint16_t **px, int *w, int *h, int *stride);
+void hub_video_frame_release(void);
+// The small boards: the screen has cleared and LVGL holds off, so frames can
+// be drawn over it.
+void hub_video_ui_ready(bool ready);
 
 // The screen's brightness, from the hub: `bright` while in use (the hub may
 // follow a light sensor or the sun), `dim` after `idle_s` seconds untouched

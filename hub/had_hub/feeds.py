@@ -11,6 +11,7 @@ or red), a graph (the price over the last day or week) or a gauge.
     tool.clock      timers, alarms and a stopwatch
     tool.messages   the messages list, with severities (firmware 0.9.0)
     tool.signs      the signs on now (show, hide here, end) and quick starts (0.10.1)
+    video.<id>      a video from the hub's library (videos.py): a tile that plays it (0.13.0)
 
 The symbols come from the add-on's options (`stocks`, `currencies`) or the
 command line. Prices come from Yahoo Finance's chart API, which needs no
@@ -32,7 +33,7 @@ log = logging.getLogger(__name__)
 CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
 HEADERS = {"User-Agent": "Mozilla/5.0 (had_hub)"}
 POLL_S = 5 * 60
-FEED_DOMAINS = {"stock", "fx", "tool"}
+FEED_DOMAINS = {"stock", "fx", "tool", "video"}
 # Always there: tiles that open something on the display rather than act.
 TOOLS = {"tool.calculator": "Calculator", "tool.speaker": "Speaker", "tool.clock": "Clock",
          "tool.messages": "Messages", "tool.signs": "Signs"}
@@ -41,7 +42,7 @@ CURRENCY = re.compile(r"^([A-Z]{3})[/ _-]?([A-Z]{3})$")
 
 
 def feed_domain(entity_id: str) -> bool:
-    """The hub's own entities: quotes, tools, pushed calendars and to-do lists."""
+    """The hub's own entities: quotes, tools, videos, pushed calendars and to-do lists."""
     return (entity_id.split(".", 1)[0] in FEED_DOMAINS or entity_id.startswith("calendar.had_")
             or entity_id.startswith("todo.had_"))
 

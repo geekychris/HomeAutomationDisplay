@@ -276,3 +276,7 @@ lv_display_t *board_display_start(void)
     if (!d) ESP_LOGE(TAG, "LVGL display: could not add the DSI panel");
     return d;
 }
+
+// Video frames go through LVGL here (display/player.c).
+void board_video_draw(int x, int y, int w, int h, const uint16_t *px) {}
+void board_video_draw_done(void) {}

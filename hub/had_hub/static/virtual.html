@@ -184,7 +184,7 @@ function connect() {
   states = {}; layout = null; status = "connecting";
   // Relative to the page, so it also works behind Home Assistant's ingress.
   ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${location.pathname.replace(/[^/]*$/, "")}ws`);
-  ws.onopen = () => { status = "waiting for layout"; ws.send(JSON.stringify({ t: "hello", id, name: id, fw: "virtual", proto: 2, w: SIZE.w, h: SIZE.h, board: BOARD })); draw(); };
+  ws.onopen = () => { status = "waiting for layout"; ws.send(JSON.stringify({ t: "hello", id, name: id, fw: "virtual", proto: 2, w: SIZE.w, h: SIZE.h, board: BOARD, vid: 1, aud: 1 })); draw(); };
   ws.onmessage = ev => on(JSON.parse(ev.data));
   ws.onclose = () => { status = "hub offline"; layout = null; draw(); setTimeout(() => { if (ws.readyState === 3) connect(); }, 3000); };
   draw();
@@ -200,6 +200,8 @@ function on(m) {
   else if (m.t === "state") { if (pending[m.e]) m.tgt = pending[m.e].tgt; states[m.e] = m; }
   else if (m.t === "identify") { identifyUntil = Date.now() + (m.s || 10) * 1000; setTimeout(draw, (m.s || 10) * 1000 + 50); }
   else if (m.t === "error" || m.t === "note") { showToast(m.msg, m.t === "note"); }
+  else if (m.t === "video") { playVideo(m); }
+  else if (m.t === "vstop") { stopVideo("stop"); }
   draw();
 }
 
@@ -208,6 +210,32 @@ function showToast(msg, note) {
   clearTimeout(showToast.timer);
   showToast.timer = setTimeout(() => { toast = null; draw(); }, 3000);
 }
+
+// Video (docs/video.md): the browser plays the original itself ("src"), over
+// the screen, and says how it went as a display would. A tap on it stops it.
+let videoName = "";
+function playVideo(m) {
+  stopVideo(null);
+  if (!m.src) { showToast("No video source sent"); return; }
+  videoName = m.n || "Video";
+  const v = Object.assign(document.createElement("video"), { src: m.src, autoplay: true, playsInline: true });
+  v.id = "vplayer";
+  v.style.cssText = "position:fixed;inset:0;width:100%;height:100%;background:#000;object-fit:contain;z-index:10;cursor:pointer";
+  if (m.vol !== undefined) v.volume = Math.max(0, Math.min(1, m.vol / 100));
+  v.onplaying = () => send({ t: "vid", st: "play", n: videoName });
+  v.onended = () => stopVideo("end");
+  v.onerror = () => { showToast("This browser cannot play that video"); stopVideo("fail", "the browser cannot play it"); };
+  v.onclick = () => stopVideo("stop");
+  document.body.append(v);
+}
+function stopVideo(st, msg) {
+  const v = document.getElementById("vplayer");
+  if (!v) return;
+  v.pause();
+  v.remove();
+  if (st) send({ t: "vid", st, n: videoName, msg: msg || "" });
+}
+function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
 
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 

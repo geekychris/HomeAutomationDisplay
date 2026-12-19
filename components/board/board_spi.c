@@ -84,6 +84,9 @@ static esp_err_t lcd_init(esp_lcd_panel_io_handle_t *io, esp_lcd_panel_handle_t 
     return ESP_OK;
 }
 
+static esp_lcd_panel_io_handle_t s_io;
+static esp_lcd_panel_handle_t s_panel;
+
 lv_display_t *board_display_start(void)
 {
     // The backlight on PWM, so it can dim.
@@ -102,6 +105,8 @@ lv_display_t *board_display_start(void)
     esp_lcd_panel_io_handle_t io;
     esp_lcd_panel_handle_t panel;
     esp_err_t err = lcd_init(&io, &panel);
+    s_io = io;
+    s_panel = panel;
     if (err != ESP_OK) { ESP_LOGE(TAG, "LCD: %s", esp_err_to_name(err)); return NULL; }
     const lvgl_port_display_cfg_t dc = {
         .io_handle = io,
@@ -118,6 +123,25 @@ lv_display_t *board_display_start(void)
     lv_display_t *d = lvgl_port_add_disp(&dc);
     if (!d) ESP_LOGE(TAG, "LVGL display: no memory for draw buffers?");
     return d;
+}
+
+// Video, drawn past LVGL (video.c). The panel driver queues the pixels and
+// sends them by DMA; its next command waits for them, so the caller can fill
+// one buffer while the other goes out. The LVGL lock keeps LVGL's own
+// drawing (if any) from interleaving.
+void board_video_draw(int x, int y, int w, int h, const uint16_t *px)
+{
+    if (!s_panel || w <= 0 || h <= 0) return;
+    if (!lvgl_port_lock(200)) return;
+    esp_lcd_panel_draw_bitmap(s_panel, x, y, x + w, y + h, px);
+    lvgl_port_unlock();
+}
+
+void board_video_draw_done(void)
+{
+    if (!s_io || !lvgl_port_lock(200)) return;
+    esp_lcd_panel_io_tx_param(s_io, 0x00, NULL, 0);    // NOP, sent once the pixels have gone
+    lvgl_port_unlock();
 }
 
 static int s_level = 100;

@@ -53,6 +53,16 @@ esp_err_t board_audio_begin(int rate);
 esp_err_t board_audio_write(const int16_t *mono, size_t n, int vol);
 void board_audio_end(void);
 
+// ---------------------------------------------------------------- video
+
+// The SPI boards: draw w x h RGB565 pixels (byte-swapped, as the panel takes
+// them) at x, y, past LVGL (video.c, while the player holds LVGL off). The
+// pixels must stay as they are until the next call returns, so alternate two
+// buffers. board_video_draw_done() waits for the last one. Nothing on the 9",
+// whose frames go through LVGL.
+void board_video_draw(int x, int y, int w, int h, const uint16_t *px);
+void board_video_draw_done(void);
+
 // ---------------------------------------------------------------- touch
 
 esp_err_t board_touch_init(void);

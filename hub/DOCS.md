@@ -72,6 +72,17 @@ hours: see docs/alerts.md in the repository. The admin page has an
 **Audio** section (an Announce box and the radio stations) and **Screen &
 sound** settings per display.
 
+## Video
+
+Play a video from a URL on a display, full screen, with sound where the
+display has a speaker. Keep a library of videos in the admin page's
+**Video** section; each becomes a `video.*` entity you can put on a
+display as a tile that plays when tapped. Start one from an automation
+with the `had_video` event (`had_video_stop` stops it, `had_video_done`
+fires when it ends), MQTT (`had/video`) or `POST /api/video`. The hub
+converts it with ffmpeg for each display. See docs/video.md in the
+repository.
+
 ## Messages
 
 A list on **Messages** tiles and popups with severities (info, notice,
