@@ -26,10 +26,11 @@
 static const char *TAG = "hub";
 
 void hub_web_start(void);         // hub_web.c
+void hub_video_hello(char *buf, size_t n);   // video.c: what video this display takes
 
-#define PROTO        8           // 2: graph, gauge, weather and media tiles, wide tiles; 3: calc tiles, alerts;
+#define PROTO        9           // 2: graph, gauge, weather and media tiles, wide tiles; 3: calc tiles, alerts;
                                     // 4: messages; 5: calendars, signs; 6: signs tiles; 7: ready-made signs;
-                                    // 8: to-do lists
+                                    // 8: to-do lists; 9: video
 #if CONFIG_IDF_TARGET_ESP32P4
 #define MAX_MSG      32768          // a long to-do list (80 items) is ~10 KB
 #else
@@ -204,6 +205,7 @@ static void on_layout(const cJSON *m)
             else if (!strcmp(k, "calendar")) T->kind = HUB_CALENDAR;
             else if (!strcmp(k, "todo"))     T->kind = HUB_TODO;
             else if (!strcmp(k, "signs"))    T->kind = HUB_BUTTON;
+            else if (!strcmp(k, "video"))    T->kind = HUB_BUTTON;     // tap: the hub sends its video
             else continue;              // a kind this firmware does not know: skip it
             T->tool = !strcmp(k, "calc") ? HUB_TOOL_CALC : !strcmp(k, "speaker") ? HUB_TOOL_SPEAKER
                     : !strcmp(k, "clock") ? HUB_TOOL_CLOCK : !strcmp(k, "messages") ? HUB_TOOL_MSGS
@@ -241,6 +243,7 @@ static void on_layout(const cJSON *m)
             if (T->tool == HUB_TOOL_CLOCK) T->icon = HUB_IC_CLOCK;
             if (T->tool == HUB_TOOL_MSGS) T->icon = HUB_IC_MSG;
             if (T->tool == HUB_TOOL_SIGNS) T->icon = HUB_IC_SIGN;
+            if (!strcmp(k, "video")) T->icon = HUB_IC_VIDEO;
             copy_str(T->entity, sizeof(T->entity), cJSON_GetObjectItem(t, "e"));
             copy_str(T->name, sizeof(T->name), cJSON_GetObjectItem(t, "n"));
             T->dimmable = cJSON_IsTrue(cJSON_GetObjectItem(t, "dim"));
@@ -418,6 +421,27 @@ static void on_play(const cJSON *m)
     hub_base(base, sizeof(base));
     snprintf(url, sizeof(url), "%s%s", base, path);
     alert_stream(url, name ? name : "Radio");
+}
+
+// The hub sends a video converted for this display (video.c plays it).
+static void on_video(const cJSON *m)
+{
+    const char *path = cJSON_GetStringValue(cJSON_GetObjectItem(m, "p"));
+    const char *name = cJSON_GetStringValue(cJSON_GetObjectItem(m, "n"));
+    if (!path) return;
+    char url[256];
+    if (path[0] == '/') {
+        char base[96];
+        hub_base(base, sizeof(base));
+        snprintf(url, sizeof(url), "%s%s", base, path);
+    } else if (!strncmp(path, "http://", 7) || !strncmp(path, "https://", 8)) {
+        snprintf(url, sizeof(url), "%s", path);     // an MJPEG AVI served by something else
+    } else {
+        return;
+    }
+    const cJSON *vol = cJSON_GetObjectItem(m, "vol");
+    if (!hub_video_play(url, name ? name : "Video", cJSON_IsNumber(vol) ? (int)vol->valuedouble : -1))
+        hub_post_error("Cannot play video now");
 }
 
 int  hub_speaker_volume(void) { return alert_volume(); }
@@ -978,6 +1002,10 @@ static void on_message(const char *text)
         on_play(m);
     } else if (!strcmp(t, "stop")) {
         alert_stream_stop();
+    } else if (!strcmp(t, "video")) {
+        on_video(m);
+    } else if (!strcmp(t, "vstop")) {
+        hub_video_stop();
     } else if (!strcmp(t, "identify")) {
         s_identify = (int)num_or(cJSON_GetObjectItem(m, "s"), 10);
     } else if (!strcmp(t, "error")) {
@@ -991,7 +1019,8 @@ static void on_message(const char *text)
 
 static void send_hello(void)
 {
-    char buf[400];
+    char buf[512], vid[96];
+    hub_video_hello(vid, sizeof(vid));
     const board_info_t *bd = board();
     // rst: why the board last started, so the hub can tell crashes and hangs
     // (panic, task_wdt) from power cuts. rb: a version that was installed but
@@ -1001,10 +1030,10 @@ static void send_hello(void)
     if (rb) snprintf(rbj, sizeof(rbj), ",\"rb\":\"%.32s\"", rb);
     const int n = snprintf(buf, sizeof(buf),
         "{\"t\":\"hello\",\"id\":\"%s\",\"name\":\"%s\",\"fw\":\"%s\",\"proto\":%d,"
-        "\"w\":%d,\"h\":%d,\"board\":\"%s\",\"ota\":1,\"aud\":%d,\"rst\":\"%s\",\"up\":%lld,\"tdi\":%d,\"mm\":%d%s}",
+        "\"w\":%d,\"h\":%d,\"board\":\"%s\",\"ota\":1,\"aud\":%d,\"rst\":\"%s\",\"up\":%lld,\"tdi\":%d,\"mm\":%d%s%s}",
         s_id, netcfg_hostname(), esp_app_get_description()->version, PROTO, bd->w, bd->h, bd->id,
         board_has_audio() ? 1 : 0, ota_reset_reason(), (long long)(esp_timer_get_time() / 1000000),
-        HUB_TODO_ITEMS, MAX_MSG, rbj);
+        HUB_TODO_ITEMS, MAX_MSG, rbj, vid);
     if (n < (int)sizeof(buf)) esp_websocket_client_send_text(s_ws, buf, n, pdMS_TO_TICKS(1000));
 }
 

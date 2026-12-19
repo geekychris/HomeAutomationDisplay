@@ -276,3 +276,17 @@ lv_display_t *board_display_start(void)
     if (!d) ESP_LOGE(TAG, "LVGL display: could not add the DSI panel");
     return d;
 }
+
+// A video frame straight to the screen, while LVGL is held off
+// (display/player.c): the DPI panel copies it into the frame buffer that is
+// showing with DMA2D, in a few ms (LVGL's software copy of a full-screen
+// image took ~140 ms). The copy runs on after this returns; the caller keeps
+// px untouched until its next frame, 50 ms on.
+void board_video_draw(int x, int y, int w, int h, const uint16_t *px)
+{
+    if (!s_panel || !s_lcd_lock || w <= 0 || h <= 0) return;
+    if (xSemaphoreTake(s_lcd_lock, 0) != pdTRUE) return;     // the panel is being set up again: skip one
+    esp_lcd_panel_draw_bitmap(s_panel, x, y, x + w, y + h, px);
+    xSemaphoreGive(s_lcd_lock);
+}
+void board_video_draw_done(void) {}

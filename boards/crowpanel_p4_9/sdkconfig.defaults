@@ -66,3 +66,11 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 # P4's DMA reaches PSRAM; ESP-Hosted's help names the P4 for this).
 CONFIG_ESP_HOSTED_DFLT_TASK_FROM_SPIRAM=y
 CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM=y
+
+# Video streams run at 3-6 Mbit/s. lwIP's default 5760-byte receive window
+# caps a download at about window / round trip, ~2 Mbit/s through the C6,
+# so a video ran at 60% speed. A 32 KB window, with lwIP's buffers allowed
+# in PSRAM so the internal RAM above doesn't pay for it.
+CONFIG_LWIP_TCP_WND_DEFAULT=32768
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=32
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y

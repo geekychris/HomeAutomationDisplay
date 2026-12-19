@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
+import aiohttp
 from aiohttp import WSMsgType, web
 
 from . import __version__
@@ -30,6 +31,8 @@ from . import todos as T
 from . import firmware as F
 from . import messages as M
 from . import scenes as S
+from . import videos as V
+from . import vault as VT
 from . import widgets as W
 from .backends.base import Backend
 from .registry import ConfigError, Registry
@@ -49,10 +52,13 @@ STATIC = Path(__file__).parent / "static"
 # Open to everyone even when the admin side is restricted: displays need
 # these (/fw/ is where they download firmware).
 PUBLIC_PATHS = {"/ws", "/virtual"}
-PUBLIC_PREFIXES = ("/static/", "/fw/", "/audio/", "/stream/")
+PUBLIC_PREFIXES = ("/static/", "/fw/", "/audio/", "/stream/", "/video/")
 # The radio: streams converted for displays (ffmpeg), mono 32 kHz.
 STREAM_RATE = 32000
 MAX_RADIO = 16
+# Video (videos.py): how many played-by-request URLs the hub remembers, so
+# a display can still fetch the one it was just sent.
+MAX_LIVE_VIDEOS = 64
 # Messages (docs/messages.md): how many a display's list holds, and how
 # many unacknowledged popups it gets again when it reconnects.
 MSGS_TO_DISPLAY = 20
@@ -143,8 +149,12 @@ class Hub:
                  firmware: F.Firmware | None = None, auto_update: bool = False,
                  fetch_firmware: bool = False, radio: list[dict] | None = None,
                  messages: M.Messages | None = None, mqtt=None,
-                 calendars: C.Calendars | None = None, todos: T.Todos | None = None) -> None:
+                 calendars: C.Calendars | None = None, todos: T.Todos | None = None,
+                 vault: VT.Vault | None = None) -> None:
         self.backend = backend
+        self.vault = vault                  # the video vault, if one is set (vault.py)
+        self._vault_videos: list[dict] = []
+        self._vault_error = ""
         self.messages = messages or M.Messages(None)
         self.calendars = calendars or C.Calendars(None)
         self.calendars.tz_name = backend.time_zone
@@ -178,6 +188,10 @@ class Hub:
         self._radio_options = [r for r in (radio or []) if r.get("url")][:MAX_RADIO]
         self._streams: dict[str, str] = {}      # URLs played by request: id -> url
         self._sent_b: dict[str, int] = {}       # the brightness last sent to each display
+        # Videos sent to displays: stream id -> {"url", "start", "loop", "name"}.
+        self._live_videos: dict[str, dict] = {}
+        self._video_entities: set[str] = set()
+        self._sync_video_entities(notify=False)
         backend.subscribe(self._on_state)
         backend.subscribe_alerts(lambda data: asyncio.ensure_future(self._house_event(data)))
 
@@ -256,12 +270,16 @@ class Hub:
         d = self.registry.get(display_id) or {}
         s = self.sessions.get(display_id)
         speaker = bool(s and s.hello.get("aud"))
+        video = bool(s and s.hello.get("vid"))
         self._rev += 1
         pages = []
         for p in d.get("pages", []):
             # A speaker tile only where there is a speaker.
+            # A speaker tile only where there is a speaker; a video tile only
+            # where video plays.
             tiles = [t for t in (E.tile_def(c["entity"], self.backend.get(c["entity"]), c, proto)
-                                 for c in p["tiles"]) if t and (t["k"] != "speaker" or speaker)]
+                                 for c in p["tiles"])
+                     if t and (t["k"] != "speaker" or speaker) and (t["k"] != "video" or video)]
             pages.append({"n": E.clip(p["name"], E.MAX_PAGE_NAME), "tiles": tiles})
         title = d.get("name") or d.get("info", {}).get("name") or display_id
         msg = {"t": "layout", "rev": self._rev, "title": E.clip(title, E.MAX_NAME), "pages": pages}
@@ -523,6 +541,13 @@ class Hub:
             if entity_id not in {c["entity"] for c in self.registry.tiles(s.id)}:
                 s.send({"t": "error", "msg": f"{entity_id} is not on this display"})
                 return
+            if isinstance(entity_id, str) and entity_id.startswith(V.DOMAIN + "."):
+                # A video tile: play it here.
+                try:
+                    self.video({"display": s.id, "video": entity_id})
+                except ConfigError as err:
+                    s.send({"t": "error", "msg": E.clip(str(err), 80)})
+                return
             try:
                 await self.act(entity_id, m.get("a"), m.get("v"))
             except Exception as err:      # backend or mapping: tell the display, undo its guess
@@ -601,6 +626,8 @@ class Hub:
                 await self.post_message(data, source=who)
             except ConfigError as err:
                 s.send({"t": "error", "msg": E.clip(str(err), 80)})
+        elif t == "vid":
+            await self._video_report(s, m)
         elif t == "say":
             # The speaker panel's test: speak it back on that display.
             text = E.clip(str(m.get("msg") or ""), MAX_ALERT_TEXT)
@@ -663,8 +690,8 @@ class Hub:
         return {"displays": [s.id for s in targets], "speech": bool(path)}
 
     async def _house_event(self, data: dict) -> None:
-        """An event from the house: had_alert, had_message, had_play, had_stop
-        or had_timer."""
+        """An event from the house: had_alert, had_message, had_play, had_stop,
+        had_timer, had_video or had_video_stop."""
         kind = data.pop("_event", "had_alert")
         try:
             if kind == "had_message":
@@ -675,6 +702,10 @@ class Hub:
                 self.play(data)
             elif kind == "had_stop":
                 self.stop(data)
+            elif kind == "had_video":
+                self.video(data)
+            elif kind == "had_video_stop":
+                self.video_stop(data)
             else:
                 await self.alert(data)
         except ConfigError as err:
@@ -1346,6 +1377,253 @@ class Hub:
             data = {}
         return web.json_response({"displays": self.stop(data if isinstance(data, dict) else {})})
 
+    # ------------------------------------------------------------ video
+
+    @property
+    def videos(self) -> list[dict]:
+        """The hub's own library, then the vault's ready videos."""
+        own = self.registry.videos()
+        ids = {v["id"] for v in own}
+        return own + [v for v in self._vault_videos if v["id"] not in ids]
+
+    async def vault_forever(self) -> None:
+        """Keep the vault's list of ready videos, every minute."""
+        while True:
+            try:
+                got = await self.vault.ready()
+                if self._vault_error:
+                    log.info("video vault %s: back", self.vault.url)
+                self._vault_error = ""
+                if got != self._vault_videos:
+                    self._vault_videos = got
+                    self._sync_video_entities()
+                    self._push_video_layouts()
+                    log.info("video vault %s: %d videos", self.vault.url, len(got))
+            except VT.VaultError as err:
+                if str(err) != self._vault_error:
+                    log.warning("video vault %s: %s", self.vault.url, err)
+                self._vault_error = str(err)
+            except Exception:           # never let the loop die
+                log.exception("video vault")
+            await asyncio.sleep(60)
+
+    def _push_video_layouts(self) -> None:
+        """Tiles show the videos' names: send layouts that have any again."""
+        for display_id in list(self.sessions):
+            if any(c["entity"].startswith(V.DOMAIN + ".") for c in self.registry.tiles(display_id)):
+                self.push_layout(display_id)
+
+    def _sync_video_entities(self, notify: bool = True) -> None:
+        """The library as entities of the hub's own (video.<id>), so the admin
+        page lists them and tiles can show them."""
+        feeds = getattr(self.backend, "feeds", None)
+        if feeds is None:
+            return
+        now = {V.entity_id(v): v for v in self.videos}
+        for eid in self._video_entities - set(now):
+            feeds.drop_state(eid)
+        for v in now.values():
+            feeds.put_state(V.entity_state(v), notify=notify)
+        self._video_entities = set(now)
+
+    def video_targets(self, which) -> list[DisplaySession]:
+        return [s for s in self.alert_targets(which) if s.hello.get("vid")]
+
+    def video(self, data: dict) -> list[str]:
+        """Play a video on displays that play video: one from the library
+        (`video`: its id, name or number) or any `url` ffmpeg reads. Options:
+        `name`, `volume` (0-100, sets the display's volume), `start`
+        (seconds in), `loop`, `quality` (2 best .. 31 smallest) and `fps`.
+        Raises ConfigError."""
+        key, url = data.get("video"), data.get("url")
+        vault_id = None
+        if url:
+            try:
+                url = V.check_url(url)
+            except V.VideoError as err:
+                raise ConfigError(str(err)) from None
+            name = str(data.get("name") or url.rstrip("/").rsplit("/", 1)[-1] or "Video")
+        else:
+            item = V.find(self.videos, key)
+            if not item:
+                raise ConfigError(f"no video {key!r} in the library" if key else "say which video or url")
+            url, name = item["url"], str(data.get("name") or item["name"])
+            vault_id = item.get("vault")
+        try:
+            start = max(0.0, float(data.get("start") or 0))
+            quality = int(data["quality"]) if data.get("quality") not in (None, "") else None
+            fps = int(data["fps"]) if data.get("fps") not in (None, "") else None
+            vol = None if data.get("volume") in (None, "") else max(0, min(100, int(data["volume"])))
+        except (TypeError, ValueError):
+            raise ConfigError("start, quality, fps and volume must be numbers") from None
+        loop = data.get("loop") in (True, "true", "yes", 1, "1")
+        sid = "v" + hashlib.sha1(f"{url}|{start:g}|{loop}".encode()).hexdigest()[:12]
+        self._live_videos.pop(sid, None)
+        self._live_videos[sid] = {"url": url, "start": start, "loop": loop, "name": name, "vault": vault_id}
+        while len(self._live_videos) > MAX_LIVE_VIDEOS:
+            del self._live_videos[next(iter(self._live_videos))]
+        targets = self.video_targets(data.get("display", data.get("displays")))
+        for s in targets:
+            p = V.params_for(s.hello, quality, fps)
+            msg = {"t": "video", "p": f"/video/{sid}.avi?{V.query(p)}", "n": E.clip(name, 47),
+                   "w": p["w"], "h": p["h"]}
+            if s.hello.get("fw") == "virtual":
+                # the browser plays the original itself (a vault video: its preview)
+                msg["src"] = f"/video/{sid}.mp4" if vault_id else url
+            if vol is not None:
+                quiet = self.quiet_volume(s.id)
+                msg["vol"] = vol if quiet is None else min(vol, quiet)
+            s.send(msg)
+        log.info("video %s on %s", name, ", ".join(s.id for s in targets) or "no display")
+        return [s.id for s in targets]
+
+    def video_stop(self, data: dict) -> list[str]:
+        targets = self.video_targets(data.get("display", data.get("displays")))
+        for s in targets:
+            s.send({"t": "vstop"})
+        return [s.id for s in targets]
+
+    async def _video_report(self, s: DisplaySession, m: dict) -> None:
+        """A display says how a video went: playing, end, stop (someone
+        stopped it) or fail (with msg). The house hears of the last three."""
+        st = str(m.get("st") or "")
+        name = E.clip(str(m.get("n") or ""), 47)
+        if st == "fail":
+            log.warning("display %s: video %s failed: %s", s.id, name, m.get("msg"))
+        else:
+            log.info("display %s: video %s: %s", s.id, name, st)
+        if st in ("end", "stop", "fail"):
+            await self._fire("had_video_done", {"display": s.id, "name": name, "state": st,
+                                                "message": str(m.get("msg") or "")})
+
+    async def video_get(self, request: web.Request) -> web.StreamResponse:
+        """A video converted by ffmpeg as it plays (videos.py), for as long as
+        the display keeps reading."""
+        name = request.match_info["name"]
+        v = self._live_videos.get(name[:-4]) if name.endswith((".avi", ".mp4")) else None
+        if not v:
+            raise web.HTTPNotFound(text="no such video")
+        if v.get("vault") and not self.vault:
+            raise web.HTTPBadGateway(text="the video vault isn't set up on this hub")
+        if name.endswith(".mp4"):
+            if not v.get("vault"):
+                raise web.HTTPNotFound(text="no such video")
+            return await self._from_vault(request, self.vault.video_url(v["vault"], "/preview.mp4"), {}, "video/mp4")
+        p = V.parse_query(request.query)
+        url, headers = v["url"], ""
+        if v.get("vault"):
+            # The vault's copy for this display, when one fits and it plays
+            # from the start; else convert its original live.
+            if not v["start"] and not v["loop"]:
+                resp = await self._from_vault(request, self.vault.video_url(v["vault"], "/fit"),
+                                              self.vault.fit_params(p, p.get("kb", 0)), "video/x-msvideo")
+                if resp is not None:
+                    return resp
+            url, headers = self.vault.source_url(v["vault"]), self.vault.ffmpeg_headers()
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *V.ffmpeg_args(url, p, v["start"], v["loop"], headers),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        except FileNotFoundError:
+            raise web.HTTPServiceUnavailable(text="ffmpeg is not installed") from None
+        log.info("video %s to %s as %dx%d %d fps%s", v["url"], request.remote, p["w"], p["h"], p["fps"],
+                 " with sound" if p["a"] else "")
+        # Answer once ffmpeg has written something, so a source it can't
+        # open (403, a dead host, not a video) gets an error with the reason
+        # instead of an empty video. The display waits up to 15 s for this.
+        try:
+            chunk = await proc.stdout.read(32768)
+        except asyncio.CancelledError:
+            proc.kill()
+            await proc.wait()
+            raise
+        if not chunk:
+            err = (await proc.stderr.read()).decode(errors="replace").strip()
+            await proc.wait()
+            log.warning("video %s: %s", v["url"], err[-300:] or "ffmpeg wrote nothing")
+            raise web.HTTPBadGateway(text=V.ffmpeg_reason(err))
+        resp = web.StreamResponse(headers={"Content-Type": "video/x-msvideo", "Cache-Control": "no-cache"})
+        try:
+            await resp.prepare(request)
+            while True:
+                await resp.write(chunk)
+                chunk = await proc.stdout.read(32768)
+                if not chunk:
+                    err = (await proc.stderr.read()).decode(errors="replace").strip()
+                    if err:
+                        log.warning("video %s: %s", v["url"], err[-300:])
+                    break
+        except (ConnectionError, asyncio.CancelledError):
+            pass                        # the display stopped it, or moved on
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+        return resp
+
+    async def _from_vault(self, request: web.Request, url: str, params: dict, ctype: str):
+        """Pass a file from the vault on, ranges and all. None when the vault
+        has no copy that fits (404), so the caller converts live instead."""
+        fwd = {k: request.headers[k] for k in ("Range", "If-Range") if k in request.headers}
+        try:
+            r = await self.vault.session().get(url, params=params, headers=fwd)
+        except (aiohttp.ClientError, TimeoutError) as err:
+            log.warning("video vault %s: %s", self.vault.url, err)
+            raise web.HTTPBadGateway(text="the video vault can't be reached") from None
+        try:
+            if r.status == 404 and params:
+                return None
+            if r.status not in (200, 206):
+                raise web.HTTPBadGateway(text=f"the video vault said {r.status} {r.reason}")
+            hdrs = {"Content-Type": ctype, "Cache-Control": "no-cache"}
+            for k in ("Content-Length", "Content-Range", "Accept-Ranges"):
+                if k in r.headers:
+                    hdrs[k] = r.headers[k]
+            resp = web.StreamResponse(status=r.status, headers=hdrs)
+            await resp.prepare(request)
+            log.info("video from the vault to %s: %s%s", request.remote, url.rsplit("/", 2)[-2],
+                     f" (copy {r.headers['X-Vault-Copy']})" if "X-Vault-Copy" in r.headers else "")
+            try:
+                async for chunk in r.content.iter_chunked(65536):
+                    await resp.write(chunk)
+            except (ConnectionError, asyncio.CancelledError, aiohttp.ClientError):
+                pass                    # the display stopped it, or moved on
+            return resp
+        finally:
+            r.release()
+
+    async def api_video(self, request: web.Request) -> web.Response:
+        try:
+            data = await request.json()
+            return web.json_response({"displays": self.video(data if isinstance(data, dict) else {})})
+        except ValueError as err:
+            msg = str(err) if isinstance(err, ConfigError) else "send JSON"
+            return web.json_response({"error": msg}, status=400)
+
+    async def api_video_stop(self, request: web.Request) -> web.Response:
+        try:
+            data = await request.json()
+        except ValueError:
+            data = {}
+        return web.json_response({"displays": self.video_stop(data if isinstance(data, dict) else {})})
+
+    async def api_videos(self, request: web.Request) -> web.Response:
+        out = {"videos": self.registry.videos()}
+        if self.vault:
+            out["vault"] = {"url": self.vault.url, "videos": self._vault_videos, "error": self._vault_error}
+        return web.json_response(out)
+
+    async def api_videos_put(self, request: web.Request) -> web.Response:
+        try:
+            data = await request.json()
+            videos = self.registry.set_videos((data or {}).get("videos") if isinstance(data, dict) else data)
+        except ValueError as err:
+            msg = str(err) if isinstance(err, ConfigError) else "send JSON"
+            return web.json_response({"error": msg}, status=400)
+        self._sync_video_entities()
+        self._push_video_layouts()
+        return web.json_response({"videos": videos})
+
     async def _speech(self, text: str, engine: str | None) -> str | None:
         key = hashlib.sha1(f"{engine}|{text}".encode()).hexdigest()[:16]
         now = time.time()
@@ -1686,6 +1964,11 @@ def make_app(hub: Hub) -> web.Application:
         web.post("/api/play", hub.api_play),
         web.post("/api/stop", hub.api_stop),
         web.post("/api/timer", hub.api_timer),
+        web.get("/video/{name}", hub.video_get),
+        web.post("/api/video", hub.api_video),
+        web.post("/api/video/stop", hub.api_video_stop),
+        web.get("/api/videos", hub.api_videos),
+        web.put("/api/videos", hub.api_videos_put),
         web.get("/api/radio", hub.api_radio),
         web.put("/api/radio", hub.api_radio_put),
         web.put("/api/displays/{display_id}/settings", hub.api_display_settings),
@@ -1706,9 +1989,13 @@ def make_app(hub: Hub) -> web.Application:
             hub.mqtt.start()
         if hub.firmware and hub.fetch_firmware:
             asyncio.create_task(fetch_release(hub))
+        vaulter = asyncio.create_task(hub.vault_forever()) if hub.vault else None
         yield
         refresher.cancel()
         expirer.cancel()
+        if vaulter:
+            vaulter.cancel()
+            await hub.vault.close()
         if hub.mqtt:
             await hub.mqtt.stop()
         await hub.backend.stop()

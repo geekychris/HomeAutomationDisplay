@@ -136,6 +136,8 @@ footer { padding: 4px 20px 20px; font-size: 12px; color: var(--muted); text-alig
     <button id="newscene" style="margin-top:6px">+ New scene</button>
     <h2 class="next">Audio</h2>
     <div id="audio"></div>
+    <h2 class="next">Video</h2>
+    <div id="video"></div>
     <h2 class="next">Messages</h2>
     <div id="messages"></div>
     <h2 class="next">Signs</h2>
@@ -525,6 +527,68 @@ function renderAudio() {
       speakers.length ? h("span", { class: "small muted" }, "▶ plays on ", tryOn, " ",
         h("button", { class: "linkish", onclick: () => api("POST", "/api/stop", { display: tryOn.value }) }, "stop")) : null),
     h("p", { class: "small muted" }, "Automations: fire had_alert (message, sound, volume, display), had_play (station or url), had_stop or had_timer (minutes, name)."));
+}
+
+// ------------------------------------------------------------ video (the whole hub)
+let videos = [], videosDirty = false, videoUrl = "", vault = null;
+async function loadVideos() {
+  try { const r = await api("GET", "/api/videos"); videos = r.videos.map(v => ({ ...v })); vault = r.vault || null; } catch { videos = []; vault = null; }
+  renderVideo();
+}
+function renderVideo() {
+  const box = $("#video");
+  if (!box) return;
+  const players = displays.filter(d => d.online && d.info?.vid);
+  const where = h("select", {}, h("option", { value: "all" }, "Every display"),
+    ...players.map(d => h("option", { value: d.id }, d.name || d.info?.name || d.id)));
+  const play = async body => {
+    try {
+      const r = await api("POST", "/api/video", { display: where.value, ...body });
+      say(r.displays.length ? `Playing on ${r.displays.length} display(s).` : "No display that plays video is connected.");
+    } catch (err) { say(err.message, true); }
+  };
+  const markDirty = () => { videosDirty = true; saveV.disabled = false; };
+  const saveV = h("button", { disabled: !videosDirty, onclick: async () => {
+    try { videos = (await api("PUT", "/api/videos", { videos })).videos; videosDirty = false; say("Videos saved."); renderVideo(); loadEntities(); }
+    catch (err) { say(err.message, true); }
+  } }, "Save videos");
+  const url = h("input", { value: videoUrl, placeholder: "https://… or rtsp://… any video ffmpeg plays", style: "flex:1;min-width:140px",
+    oninput: e => { videoUrl = e.target.value; } });
+  box.replaceChildren(
+    h("p", { class: "small muted" }, "Play a video on the displays that play video (firmware 0.13.0): MP4, WebM, HLS, a camera's RTSP feed... The hub converts it for each display as it plays. Videos in the library are also tiles: add video.<id> to a page, and a tap plays it."),
+    h("div", { class: "opts-row" }, where,
+      h("button", { class: "linkish", onclick: () => api("POST", "/api/video/stop", { display: where.value }) }, "stop")),
+    h("div", { class: "row", style: "gap:4px;margin:4px 0" }, url,
+      h("button", { onclick: () => url.value && play({ url: url.value }) }, "▶ Play URL")),
+    h("h3", { class: "small", style: "margin:12px 0 4px" }, "Library"),
+    ...videos.map((v, i) => h("div", { style: "margin:4px 0;border-left:3px solid #444;padding-left:6px" },
+      h("div", { class: "row", style: "gap:4px" },
+        h("input", { value: v.name, placeholder: "Name, e.g. Add salt to the softener", style: "flex:1;min-width:110px",
+          oninput: e => { v.name = e.target.value; markDirty(); } }),
+        h("button", { class: "icon", title: "Play it on the display picked above", disabled: videosDirty,
+          onclick: () => play({ video: v.id }) }, "▶"),
+        h("button", { class: "icon", title: "Remove", onclick: () => { videos.splice(i, 1); markDirty(); renderVideo(); } }, "✕")),
+      h("div", { class: "row", style: "gap:4px;margin-top:2px" },
+        h("input", { value: v.url, placeholder: "https://… video URL", style: "flex:1;min-width:140px",
+          oninput: e => { v.url = e.target.value; markDirty(); } })),
+      h("div", { class: "row", style: "gap:4px;margin-top:2px" },
+        h("input", { value: v.about || "", placeholder: "What it shows (optional)", style: "flex:1;min-width:140px",
+          oninput: e => { v.about = e.target.value; markDirty(); } })),
+      v.id ? h("div", { class: "small muted" }, `video.${v.id}`) : null)),
+    h("div", { class: "opts-row" },
+      h("button", { disabled: videos.length >= 64, onclick: () => { videos.push({ name: "", url: "", about: "" }); markDirty(); renderVideo(); } }, "+ Video"),
+      saveV),
+    ...(vault ? [
+      h("h3", { class: "small", style: "margin:12px 0 4px" }, "Video vault"),
+      h("p", { class: "small muted" }, vault.error ? `${vault.url}: ${vault.error}`
+        : h("span", {}, "Converted ahead of time for each kind of display, so these play smoother. Add or remove them in ",
+            h("a", { href: vault.url, target: "_blank" }, "the vault"), ".")),
+      ...vault.videos.map(v => h("div", { class: "row", style: "gap:4px;margin:2px 0" },
+        h("button", { class: "icon", title: "Play it on the display picked above", onclick: () => play({ video: v.id }) }, "▶"),
+        h("span", { style: "flex:1" }, v.name),
+        h("span", { class: "small muted" }, `video.${v.id}`))),
+      vault.videos.length || vault.error ? null : h("p", { class: "small muted" }, "No videos ready in the vault yet.")] : []),
+    h("p", { class: "small muted" }, "Automations: fire had_video (video or url, display, volume, start, loop) or had_video_stop. MQTT: had/video[/display]. When one ends, stops or fails, Home Assistant gets had_video_done."));
 }
 
 // ------------------------------------------------------------ messages (the whole hub)
@@ -1324,6 +1388,7 @@ function connectLive() {
       if (selected && !displays.find(d => d.id === selected)) { selected = null; draft = null; dirty = false; }
       renderDisplays();
       if (!stationsDirty) renderAudio();
+      if (!videosDirty) renderVideo();
       if (!dirty) select(selected);       // with unsaved edits, leave the editor alone
     } else if (m.t === "scenes") {
       scenes = m.scenes;
@@ -1376,6 +1441,7 @@ async function loadEntities() {
   await loadEntities();
   connectLive();
   loadRadio();
+  loadVideos();
   loadMessages();
   loadSigns();
   loadCalendars();

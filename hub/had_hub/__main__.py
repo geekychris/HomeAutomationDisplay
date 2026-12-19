@@ -33,6 +33,7 @@ from .todos import Todos
 from .messages import Messages
 from .mqtt import MqttBridge, parse_url
 from .registry import Registry
+from .vault import Vault
 from .server import Hub, advertise, lan_ip, make_app, unadvertise
 
 log = logging.getLogger("had_hub")
@@ -100,6 +101,10 @@ def main(argv: list[str] | None = None) -> None:
                    help="an MQTT broker for messages and HA discovery: mqtt://user:pass@host:1883 "
                         "(an add-on finds Mosquitto by itself)")
     p.add_argument("--no-mqtt", action="store_true", help="do not use MQTT")
+    p.add_argument("--video-vault", default=os.environ.get("HUB_VIDEO_VAULT_URL"),
+                   help="a video vault (github.com/geekychris/video-vault) whose videos join the library")
+    p.add_argument("--video-vault-token", default=os.environ.get("HUB_VIDEO_VAULT_TOKEN"),
+                   help="the vault's API token (or HUB_VIDEO_VAULT_TOKEN)")
     p.add_argument("-v", "--verbose", action="store_true")
     p.add_argument("--version", action="version", version=f"had_hub {__version__}")
     args = p.parse_args(argv)
@@ -166,11 +171,17 @@ def main(argv: list[str] | None = None) -> None:
         except ValueError as err:
             sys.exit(f"had_hub: {err}")
         bridge = MqttBridge(broker, supervisor_token=supervisor_token, version=__version__)
+    # A video vault: its videos join the library, converted ahead of time (vault.py).
+    vault_url = args.video_vault or opts.get("video_vault_url") or ""
+    vault = None
+    if vault_url:
+        vault = Vault(vault_url, args.video_vault_token or opts.get("video_vault_token") or "")
+        logging.getLogger(__name__).info("video vault %s", vault.url)
     hub = Hub(backend, Registry(config), admin_allowed=admin_allowed,
               firmware=firmware, auto_update=auto_update, fetch_firmware=fetch, radio=radio,
               messages=Messages(Path(config).parent / "messages.json"), mqtt=bridge,
               calendars=Calendars(Path(config).parent / "calendars.json"),
-              todos=Todos(Path(config).parent / "todos.json"))
+              todos=Todos(Path(config).parent / "todos.json"), vault=vault)
     app = make_app(hub)
 
     async def run() -> None:

@@ -54,3 +54,11 @@ configuration:
     description: >-
       Only if the broker is not the Mosquitto add-on:
       mqtt://user:password@host:1883.
+  video_vault_url:
+    name: Video vault
+    description: >-
+      A video vault (github.com/geekychris/video-vault) whose videos join the
+      library, already converted for each display, e.g. http://192.168.1.219:31970.
+  video_vault_token:
+    name: Video vault token
+    description: The vault's API token (VAULT_API_TOKEN).

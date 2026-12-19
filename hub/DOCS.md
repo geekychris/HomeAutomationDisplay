@@ -60,6 +60,10 @@ later; older displays show a plain value.
   Mosquitto it just waits for one.
 - **mqtt_url**: only for a broker other than the Mosquitto add-on:
   `mqtt://user:password@host:1883`.
+- **video_vault_url**, **video_vault_token**: a video vault
+  (github.com/geekychris/video-vault) and its API token. Its videos join
+  the library as `video.vault_*` entities, converted ahead of time for
+  each kind of display, so they play smoother and spare the hub's CPU.
 - **firmware_download**: at start, download the display firmware released
   with this version of the add-on from GitHub. Turn it off to offer only
   the images you upload.
@@ -71,6 +75,17 @@ Alerts with speech (the `had_alert` event), the radio (`had_play`,
 hours: see docs/alerts.md in the repository. The admin page has an
 **Audio** section (an Announce box and the radio stations) and **Screen &
 sound** settings per display.
+
+## Video
+
+Play a video from a URL on a display, full screen, with sound where the
+display has a speaker. Keep a library of videos in the admin page's
+**Video** section; each becomes a `video.*` entity you can put on a
+display as a tile that plays when tapped. Start one from an automation
+with the `had_video` event (`had_video_stop` stops it, `had_video_done`
+fires when it ends), MQTT (`had/video`) or `POST /api/video`. The hub
+converts it with ffmpeg for each display. See docs/video.md in the
+repository.
 
 ## Messages
 
