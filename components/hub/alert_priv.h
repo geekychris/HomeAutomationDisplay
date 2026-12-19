@@ -13,6 +13,13 @@ bool alert_stream(const char *url, const char *name);
 void alert_stream_stop(void);
 const char *alert_streaming(void);      // the stream's name, or ""
 
+// A video takes the speaker (video.c): the radio waits until it lets go, and
+// so does an alert, after asking (alert_speaker_wanted()). alert_hold(true)
+// returns once the radio or an alert playing now has stopped using it.
+void alert_hold(bool on);
+bool alert_speaker_wanted(void);        // an alert is waiting for the speaker
+bool alert_speaker_busy(void);          // an alert is waiting or playing (or the radio is)
+
 // The display's volume, 0-100, kept in NVS when `save`.
 int  alert_volume(void);
 void alert_set_volume(int v, bool save);

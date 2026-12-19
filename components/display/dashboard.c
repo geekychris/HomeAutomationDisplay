@@ -36,6 +36,7 @@
 #include "calendar.h"
 #include "todo.h"
 #include "signs.h"
+#include "player.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -196,6 +197,7 @@ static const char *icon_symbol(hub_icon_t ic)
     case HUB_IC_CLOCK: return LV_SYMBOL_BELL;
     case HUB_IC_MSG:   return LV_SYMBOL_LIST;
     case HUB_IC_SIGN:  return LV_SYMBOL_EYE_OPEN;
+    case HUB_IC_VIDEO: return LV_SYMBOL_VIDEO;
     default:           return LV_SYMBOL_POWER;
     }
 }
@@ -1175,6 +1177,9 @@ static void watch(lv_timer_t *timer)
 
     // Messages: popups, and the list if it is open.
     messages_tick();
+
+    // A video starting (from the hub, or a video tile): the player opens.
+    player_tick();
 
     // Calendar tiles: again when their events change, every minute (now
     // moves on), and after the tile was rebuilt. Drawn at the page's scale.

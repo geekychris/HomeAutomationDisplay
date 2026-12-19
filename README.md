@@ -106,6 +106,7 @@ make hub        # mock house: http://localhost:8390/, virtual display: http://lo
 | [docs/todos.md](docs/todos.md) | To-do tiles, from Home Assistant's to-do lists or pushed by a service |
 | [docs/todo-service.md](docs/todo-service.md) | The specification for a service that manages to-do lists and feeds them to the hub |
 | [docs/messages.md](docs/messages.md) | Messages: the list tile, popups, severities, acknowledging; sending from Home Assistant (notify, events), MQTT and the admin page |
+| [docs/video.md](docs/video.md) | Video: a library of videos as tiles, playing a URL from Home Assistant events, MQTT or HTTP, and how the hub converts it |
 | [docs/ota.md](docs/ota.md) | Firmware updates over WiFi, rollback, the watchdog and reading crash reports |
 | [docs/protocol.md](docs/protocol.md) | The display ↔ hub messages |
 | [docs/enclosure.md](docs/enclosure.md) | A 3D-printed wall case for the 9" CrowPanel: parts, screws, printing, assembly and mounting |

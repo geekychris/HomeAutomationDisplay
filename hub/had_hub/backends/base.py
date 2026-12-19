@@ -60,7 +60,8 @@ class Backend:
 
     def subscribe_alerts(self, listener: Callable[[dict], None]) -> None:
         """Call `listener(data)` for each event the house sends displays
-        (Home Assistant: had_alert, had_message, had_play, had_stop, had_timer; data["_event"] says
+        (Home Assistant: had_alert, had_message, had_play, had_stop, had_timer, had_video,
+        had_video_stop; data["_event"] says
         which). Backends without events ignore it."""
 
     async def tts_wav(self, message: str, engine: str | None = None) -> bytes | None:

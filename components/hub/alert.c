@@ -12,6 +12,11 @@
 //
 // The display's own volume (kept in NVS) scales everything; an alert's
 // volume is relative to it.
+//
+// A video (video.c) takes the speaker with alert_hold(): the radio waits
+// until it is over. An alert still gets through: it waits, the video sees
+// alert_speaker_wanted(), pauses and lets go, the alert plays, and the video
+// takes the speaker back and carries on.
 #include "alert_priv.h"
 #include "board.h"
 #include <math.h>
@@ -50,6 +55,9 @@ static char s_stream_url[160];           // the radio, or ""
 static char s_stream_name[32];
 static volatile bool s_stream_on;        // wanted: play it whenever no alert is playing
 static volatile uint32_t s_stream_gen;   // changes when the stream is started, changed or stopped
+static volatile bool s_hold;             // a video has the speaker
+static volatile bool s_using;            // this task has the speaker open (an alert or the radio)
+static volatile bool s_waiting;          // an alert is waiting for a video to let go
 
 static int eff(int rel) { return rel * (s_master < 0 ? 70 : s_master) / 100; }
 
@@ -211,7 +219,7 @@ static bool play_wav(const char *url, int rel, bool started, uint32_t gen)
     int dry = 0;
     int carry = 0;                      // a byte left over from an odd read
     for (;;) {
-        if (gen && (gen != s_stream_gen || uxQueueMessagesWaiting(s_q))) { ok = true; break; }
+        if (gen && (gen != s_stream_gen || uxQueueMessagesWaiting(s_q) || s_hold)) { ok = true; break; }
         int r;
         if (gen) {
             const size_t avail = xStreamBufferBytesAvailable(rd.sb);
@@ -278,20 +286,31 @@ static void alert_task(void *arg)
     int fails = 0;
     for (;;) {
         job_t *j;
-        // The radio plays whenever there is no alert waiting.
-        if (xQueueReceive(s_q, &j, s_stream_on ? 0 : portMAX_DELAY) == pdTRUE) {
-            play_alert(j);
+        // The radio plays whenever there is no alert waiting and no video.
+        const TickType_t wait = s_hold ? pdMS_TO_TICKS(200) : s_stream_on ? 0 : portMAX_DELAY;
+        if (xQueueReceive(s_q, &j, wait) == pdTRUE) {
+            if (j->snd[0] || j->url[0]) {
+                // A video has the speaker: ask for it, and wait until it lets go.
+                s_waiting = true;
+                while (s_hold) vTaskDelay(pdMS_TO_TICKS(20));
+                s_using = true;
+                s_waiting = false;
+                play_alert(j);
+                s_using = false;
+            }
             free(j);
             continue;
         }
-        if (!s_stream_on) continue;
+        if (!s_stream_on || s_hold) continue;
         const uint32_t gen = s_stream_gen;
         char url[sizeof(s_stream_url)];
         snprintf(url, sizeof(url), "%s", s_stream_url);
         ESP_LOGI(TAG, "playing %s", s_stream_name);
+        s_using = true;
         const bool ok = play_wav(url, 100, false, gen);
         board_audio_end();
-        if (gen != s_stream_gen || uxQueueMessagesWaiting(s_q)) { fails = 0; continue; }
+        s_using = false;
+        if (gen != s_stream_gen || uxQueueMessagesWaiting(s_q) || s_hold) { fails = 0; continue; }
         // The stream ended or broke: try again a few times, then give up.
         if (++fails > 3 || ok) {
             ESP_LOGW(TAG, "the stream stopped");
@@ -344,6 +363,18 @@ void alert_stream_stop(void)
 }
 
 const char *alert_streaming(void) { return s_stream_on ? s_stream_name : ""; }
+
+void alert_hold(bool on)
+{
+    s_hold = on;
+    if (!on) return;
+    start_task();
+    // The radio (or an alert) lets go within a read: wait for it.
+    for (int i = 0; s_using && i < 300; i++) vTaskDelay(pdMS_TO_TICKS(10));
+}
+
+bool alert_speaker_wanted(void) { return s_waiting; }
+bool alert_speaker_busy(void) { return s_waiting || s_using; }
 
 int alert_volume(void)
 {

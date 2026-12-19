@@ -33,6 +33,10 @@ Each display has its own volume (the Speaker tile's slider), and an
 alert's `volume` is a share of it. **Quiet hours** (a display's Screen &
 sound settings) cap alerts at night.
 
+A video with sound ([video.md](video.md)) has the speaker while it plays:
+the radio waits, and an alert pauses the video's sound, speaks, and hands
+the speaker back.
+
 ## The radio
 
 Radio stations are listed on the admin page (**Audio → Radio stations**:

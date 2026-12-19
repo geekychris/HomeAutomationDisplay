@@ -10,6 +10,10 @@ In (anyone may publish):
     had/todo/<list>         a to-do list from outside Home Assistant: JSON
                             (docs/todo-service.md), retained; empty removes it.
                             Ticks on displays go out on had/todo/<list>/event.
+    had/video               play a video on every display that plays video: a
+                            library video's name or id, a URL, or JSON as for
+                            POST /api/video; "stop" stops it
+    had/video/<display>     the same, on one display (its id or name)
     had/calendar/<name>     a calendar from outside Home Assistant: JSON, a list
                             of events or {"name", "events"} (retained is fine:
                             it is the calendar as it is now); an empty payload
@@ -73,6 +77,24 @@ async def supervisor_broker(token: str) -> dict | None:
         return None
     return {"host": d["host"], "port": int(d.get("port") or 1883), "username": d.get("username"),
             "password": d.get("password"), "ssl": bool(d.get("ssl"))}
+
+
+def video_payload(text: str) -> dict:
+    """had/video's payload: JSON as for POST /api/video, "stop", a URL, or a
+    library video's name or id."""
+    if text.startswith("{"):
+        try:
+            data = json.loads(text)
+        except ValueError:
+            raise ConfigError("had/video: not valid JSON") from None
+        if not isinstance(data, dict):
+            raise ConfigError("had/video: JSON must be an object")
+        return data
+    if text.casefold() == "stop":
+        return {"stop": True}
+    if "://" in text:
+        return {"url": text}
+    return {"video": text}
 
 
 def slug(s: str) -> str:
@@ -183,6 +205,17 @@ class MqttBridge:
                     data["displays"] = [parts[2]]
                 data.setdefault("source", "mqtt")
                 await hub.post_message(data, source="mqtt")
+            elif parts[1] == "video" and len(parts) in (2, 3):
+                if retained:
+                    log.info("MQTT: ignored a retained message on %s (publish without retain)", topic)
+                    return
+                data = video_payload(text)
+                if len(parts) == 3:
+                    data["display"] = parts[2]
+                if data.get("stop"):
+                    hub.video_stop(data)
+                else:
+                    hub.video(data)
             elif parts[1] == "ack" and len(parts) == 2 and not retained:
                 hub.ack_message(text or "all", by="mqtt")
             elif parts[1] == "clear" and len(parts) == 2 and not retained:

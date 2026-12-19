@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.13.0
+
+- **Video** ([docs/video.md](../docs/video.md)): play a video from a URL
+  (http, https, rtsp, rtmp; anything ffmpeg reads) on a display, full
+  screen, with sound on displays that have a speaker.
+  - A library of videos in the admin page; each is a `video.<id>` entity
+    you can put on a display as a tile ("How to add salt to the well
+    pump"). Tap it to play.
+  - Start one from Home Assistant (`had_video` / `had_video_stop` events;
+    `had_video_done` when it ends), MQTT (`had/video[/display]`) or HTTP
+    (`POST /api/video`).
+  - The hub converts the video with ffmpeg to suit each display: up to
+    1024x576 at 20 frames a second with sound on the 9", up to 10 frames
+    a second without sound on the small boards. The add-on image already
+    has ffmpeg.
+  - The virtual display plays the original URL in the browser.
+- Firmware 0.13.0 (protocol 9). Older firmware gets no video tiles.
+
 ## 0.12.11
 
 - **Long to-do lists:** the 9" (firmware 0.12.11) gets up to 80 items a

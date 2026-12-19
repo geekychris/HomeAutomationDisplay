@@ -1,4 +1,4 @@
-# Display protocol (version 5)
+# Display protocol (version 9)
 
 How a display and the hub talk. The firmware (`components/hub/hub.c`), the
 virtual display (`hub/had_hub/static/virtual.html`) and the hub
@@ -29,6 +29,13 @@ Since firmware 0.12.0 (protocol 8): the display takes `todo` tiles (`w` 4
 is a whole page; `e` may be the entity and `#` and a hash, for a tile that
 adds other lists) and the `todo` message, and sends `todo` when someone
 ticks an item.
+
+Since firmware 0.13.0 (protocol 9): `vid` is 1 on a display that plays
+video, and the display takes `video` tiles and the `video` and `vstop`
+messages, and sends `vid`. `vw`/`vh` are the largest picture it shows,
+`vfps` the most frames a second, `vkb` the largest JPEG frame in KB it
+takes, and `v444` 1 if it wants 4:4:4 JPEGs (the small boards). The hub
+picks the stream's size and quality from these ([video.md](video.md)).
 
 Since firmware 0.12.11: `tdi` is how many to-do items a tile holds (80 on
 the 9", 12 on the small boards) and `mm` the largest message the display
@@ -88,6 +95,12 @@ on a to-do tile. `e` is the item's list (one of the tile's `ce`), `i` the
 item's id as the hub sent it. The hub only accepts lists on that display.
 `{"t":"todo","e":"todo.had_sam_school","i":"b2f1","a":"done"}`
 
+**vid** (protocol 9): how a video went. `st` is `play` (it started),
+`end` (it reached the end), `stop` (someone stopped it, or a `vstop`) or
+`fail` (with `msg`). `n` is the video's name. The hub fires
+`had_video_done` in Home Assistant for `end`, `stop` and `fail`.
+`{"t":"vid","st":"fail","n":"Well pump salt","msg":"no picture"}`
+
 **act**: someone tapped something.
 
 ```json
@@ -103,7 +116,7 @@ item's id as the hub sent it. The hub only accepts lists on that display.
 | `bri` | light | the level, 0-100: brightness, fan speed or cover position (0 turns a light or fan off) |
 | `target` | climate | temperature, clamped to min/max |
 | `mode` | climate | one of the tile's `modes` |
-| `press` | button | none |
+| `press` | button, video | none; on a video tile, plays the video |
 | `play` | media | none: play or pause |
 | `next`, `prev` | media | none: skip a track |
 | `vol` | media | the volume, 0-100 |
@@ -161,6 +174,7 @@ Tile kinds (`k`), and what each Home Assistant domain becomes, are in
 | `gauge` | a numeric sensor as an arc dial with good/warn/bad bands (proto 2) | `lo`, `hi`: the range; `wn`, `bd`: the band edges, if any |
 | `weather` | now, and a forecast on a wide tile (proto 2) | |
 | `media` | title, artist, previous/play/next and volume (proto 2) | |
+| `video` | a play symbol and the video's name; tap plays it (proto 9) | |
 
 `ic` (optional, any kind) is a hint for the corner symbol: `fan`, `cover`,
 `bell`, `lock`, `play`. Anything else, or none, is a power symbol.
@@ -340,6 +354,16 @@ acknowledged elsewhere, removed or expired. `{"t":"unpop","id":"smoke"}`
 **play** / **stop**: the radio. `p` is a stream on the hub (a 16-bit PCM
 WAV with no end), `n` its name, `vol` (optional) sets the display's volume.
 `{"t":"play","p":"/stream/0.wav","n":"KEXP"}`, `{"t":"stop"}`
+
+**video** / **vstop** (protocol 9): play a video full screen, or stop
+it. `p` is the stream: a path on the hub (`/video/<id>.avi?...`, an AVI of
+MJPEG frames and, for a display with `aud`, 32 kHz mono 16-bit PCM) or a
+full http(s) URL. `n` its name, `w`/`h` the picture size, `vol`
+(optional) the volume. The virtual display also gets `src`, the original
+URL, and plays that in the browser. A new `video` replaces the one
+playing.
+`{"t":"video","p":"/video/3f2a9c.avi?w=1024&h=592&fps=20&q=6&s=420&a=1","n":"Intro","w":1024,"h":592,"vol":70}`,
+`{"t":"vstop"}`
 
 **timer**: start a timer of `s` seconds called `n`. `{"t":"timer","s":720,"n":"Pasta"}`
 

@@ -25,6 +25,7 @@ from pathlib import Path
 from . import entities as E
 from . import scenes as S
 from . import widgets as W
+from . import videos as V
 
 DISPLAY_ID = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 ENTITY_ID = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
@@ -244,11 +245,13 @@ class Registry:
         self._displays: dict[str, dict] = {}
         self._scenes: dict[str, dict] = {}
         self._radio: list[dict] | None = None       # None: the add-on's options decide
+        self._videos: list[dict] = []
         if self.path and self.path.exists():
             data = json.loads(self.path.read_text())
             self._displays = data.get("displays", {})
             self._scenes = data.get("scenes", {})
             self._radio = data.get("radio")
+            self._videos = data.get("videos", [])
 
     def radio(self) -> list[dict] | None:
         return self._radio
@@ -257,6 +260,18 @@ class Registry:
         self._radio = validate_radio(stations)
         self.save()
         return self._radio
+
+    def videos(self) -> list[dict]:
+        """The video library (videos.py)."""
+        return self._videos
+
+    def set_videos(self, videos) -> list[dict]:
+        try:
+            self._videos = V.validate_library(videos)
+        except V.VideoError as err:
+            raise ConfigError(str(err)) from None
+        self.save()
+        return self._videos
 
     def settings(self, display_id: str) -> dict:
         d = self._displays.get(display_id) or {}
@@ -283,8 +298,9 @@ class Registry:
         d = self._displays.setdefault(display_id, {"name": "", "pages": [], "scenes": []})
         d["last_seen"] = time.time()
         # board/ota: what firmware it can take; rst: why it last started;
-        # rb: a version that failed there and was rolled back.
-        d["info"] = {k: hello[k] for k in ("name", "fw", "ip", "w", "h", "board", "ota", "rst", "rb")
+        # rb: a version that failed there and was rolled back; aud, vid: it
+        # has a speaker, it plays video.
+        d["info"] = {k: hello[k] for k in ("name", "fw", "ip", "w", "h", "board", "ota", "rst", "rb", "aud", "vid")
                      if k in hello}
         self.save()
         return d
@@ -371,5 +387,7 @@ class Registry:
             data = {"displays": self._displays, "scenes": self._scenes}
             if self._radio is not None:
                 data["radio"] = self._radio
+            if self._videos:
+                data["videos"] = self._videos
             json.dump(data, f, indent=2, ensure_ascii=False)
         os.replace(tmp, self.path)

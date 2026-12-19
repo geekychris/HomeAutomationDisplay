@@ -109,6 +109,7 @@ KIND_BY_DOMAIN = {
     "stock": "sensor",
     "fx": "sensor",
     "tool": "calc",             # tool.calculator, tool.speaker: open on the display itself
+    "video": "video",           # the hub's video library (videos.py): tap to play
 }
 
 # Domains whose state is a number, so a tile can draw them as a graph or gauge.
@@ -118,7 +119,8 @@ WIDE_BY_DEFAULT = {"climate", "weather", "media", "graph", "calendar", "todo"}
 # What firmware older than protocol 2 gets instead of the newer kinds.
 OLD_KIND = {"weather": "sensor", "media": "sensor", "graph": "sensor", "gauge": "sensor"}
 # Kinds that need a newer protocol: left out of the layout for older firmware.
-MIN_PROTO = {"calc": 3, "speaker": 3, "clock": 3, "messages": 4, "calendar": 5, "signs": 6, "todo": 8}
+MIN_PROTO = {"calc": 3, "speaker": 3, "clock": 3, "messages": 4, "calendar": 5, "signs": 6, "todo": 8,
+             "video": 9}
 # The hub's tools: entity -> the kind the display draws.
 TOOL_KINDS = {"tool.calculator": "calc", "tool.speaker": "speaker", "tool.clock": "clock",
               "tool.messages": "messages", "tool.signs": "signs"}
@@ -321,7 +323,7 @@ def tile_def(entity_id: str, e: EntityState | None, cfg: dict, proto: int = 2) -
             t["wn"] = warn
         if bad is not None:
             t["bd"] = bad
-    if kind in ("calc", "speaker", "clock", "messages", "signs"):
+    if kind in ("calc", "speaker", "clock", "messages", "signs", "video"):
         t["ic"] = kind
     icon = ICON_BY_DOMAIN.get(entity_id.split(".", 1)[0])
     if icon:
@@ -494,6 +496,9 @@ def state_msg(entity_id: str, e: EntityState | None, cfg: dict | None = None) ->
         m["max"] = _number(a.get("max_temp")) or 35
         m["step"] = _number(a.get("target_temp_step")) or 0.5
         m["unit"] = a.get("temperature_unit") or "°C"
+    elif kind == "video":
+        m["on"] = False
+        m["txt"] = "Watch"
     elif kind == "button":
         m["on"] = d == "script" and e.state == "on"
         m["txt"] = {"scene": "Activate", "script": "Running" if m["on"] else "Run"}.get(d, "Press")
