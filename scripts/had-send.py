@@ -7,6 +7,11 @@
     had-send.py sign --preset call --minutes 45               a ready-made sign
     had-send.py sign "Recording|until {until}" --style on_air --until 15:30
     had-send.py clear sign-call                               take a sign (or message) down
+    had-send.py video "Add salt to the softener" --to Kitchen  play a library video
+    had-send.py video vault_big_buck_bunny --volume 40        a video vault video (vault_<id>)
+    had-send.py video https://nas.local/intro.mp4 --name Intro any URL ffmpeg plays
+    had-send.py video-stop --to Kitchen                       stop it
+    had-send.py videos --vault http://192.168.1.219:31970     what the vault has ready (VAULT_TOKEN)
     had-send.py displays                                      the names you can send to
     had-send.py presets                                       the ready-made signs
     had-send.py calendar studio --add "Recording" --start 15:00 --minutes 90
@@ -17,7 +22,8 @@
 more than once; leave it out for every display. A comma list works too:
 --to "Kitchen, Hall".
 
-It fires Home Assistant's had_message event (docs/sending.md), so it needs
+It fires Home Assistant's had_message event (docs/sending.md), or
+had_video / had_video_stop (docs/video.md), so it needs
 only a long-lived access token: --token-file, HA_TOKEN_FILE or HA_TOKEN,
 and HA_URL (default http://homeassistant.local:8123). Python 3.8+, nothing
 to install.
@@ -229,6 +235,23 @@ def main() -> int:
     k.add_argument("--show", action="store_true", help="list the events kept here; send nothing")
     k.add_argument("--delete", action="store_true", help="remove the calendar from the hub")
 
+    v = sub.add_parser("video", help="play a video on the displays that play video")
+    v.add_argument("what", help="a library video's name, id or number; vault_<id> for a vault video; or a URL")
+    v.add_argument("--name", help="what the display shows (default: the library name or file name)")
+    v.add_argument("--volume", type=int, help="0-100: the display's volume while it plays")
+    v.add_argument("--start", type=float, help="seconds into the video")
+    v.add_argument("--loop", action="store_true", help="again and again until stopped")
+    v.add_argument("--hub", help="send straight to a hub (http://host:8390) instead of through Home Assistant; "
+                                 "the hub must let this computer in (its lan_admin option)")
+    v.add_argument("--to", action="append", metavar="DISPLAY",
+                   help="a display's name or id (repeat, or a comma list); default every display that plays video")
+    vs = sub.add_parser("video-stop", help="stop the video on the displays")
+    vs.add_argument("--hub", help="straight to a hub instead of through Home Assistant")
+    vs.add_argument("--to", action="append", metavar="DISPLAY")
+    vl = sub.add_parser("videos", help="the videos you can play: a video vault's, or a hub's library")
+    vl.add_argument("--vault", default=os.environ.get("VAULT_URL"),
+                    help="a video vault (or VAULT_URL); its token in VAULT_TOKEN or VAULT_TOKEN_FILE")
+    vl.add_argument("--hub", help="a hub (http://host:8390) whose library to list")
     sub.add_parser("displays", help="the displays you can send to")
     sub.add_parser("presets", help="the ready-made signs")
     a = p.parse_args()
@@ -238,6 +261,11 @@ def main() -> int:
             print(f"{k:8} {v}")
         print("\n(the built-in list; the admin page can change it: Signs > Ready-made signs)")
         return 0
+
+    if a.cmd in ("video", "video-stop", "videos"):
+        r = video(a)
+        if r is not None:
+            return r
 
     token = os.environ.get("HA_TOKEN")
     if a.token_file:
@@ -264,6 +292,15 @@ def main() -> int:
 
     if a.cmd == "calendar":
         return calendar(a, base, token)
+    if a.cmd in ("video", "video-stop"):
+        event = "had_video" if a.cmd == "video" else "had_video_stop"
+        data = video_data(a)
+        if a.dry_run:
+            print(f"{event}: {json.dumps(data, indent=1)}")
+            return 0
+        ha("POST", f"{base}/api/events/{event}", token, data)
+        print(f"{event} sent ({', '.join(data['display']) if 'display' in data else 'every display'})")
+        return 0
     if a.cmd == "clear":
         data = {"id": a.id, "clear": True}
     elif a.cmd == "message":
@@ -301,6 +338,87 @@ def main() -> int:
     who = ", ".join(to) if to else "every display"
     what = {"clear": f"took down {a.id}", "message": "message sent", "sign": "sign sent"}[a.cmd]
     print(f"{what} ({who})" if a.cmd != "clear" else what)
+    return 0
+
+
+def video_data(a) -> dict:
+    """The had_video / had_video_stop event data (docs/video.md)."""
+    data = {}
+    if a.cmd == "video":
+        if re.match(r"^(https?|rtsps?|rtmps?)://", a.what):
+            data["url"] = a.what
+        else:
+            data["video"] = a.what
+        for k in ("name", "volume", "start"):
+            if getattr(a, k) is not None:
+                data[k] = getattr(a, k)
+        if a.loop:
+            data["loop"] = True
+    to = displays_arg(a.to)
+    if to:
+        data["display"] = to
+    return data
+
+
+def plain(method: str, url: str, headers: dict | None = None, body: dict | None = None):
+    """A JSON request to a hub or a vault (not Home Assistant)."""
+    h = {"Content-Type": "application/json", **(headers or {})}
+    req = urllib.request.Request(url, method=method, headers=h,
+                                 data=json.dumps(body).encode() if body is not None else None)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return json.loads(r.read() or b"null")
+    except urllib.error.HTTPError as err:
+        sys.exit(f"{url.split('/api')[0]} said {err.code}: {err.read().decode(errors='replace')[:200]}")
+    except (urllib.error.URLError, OSError) as err:
+        sys.exit(f"cannot reach {url.split('/api')[0]}: {err}")
+
+
+def video(a):
+    """Video commands that skip Home Assistant: --hub, and listing. None:
+    go on and send through Home Assistant."""
+    if a.cmd == "videos":
+        if a.vault and not a.hub:
+            tok = os.environ.get("VAULT_TOKEN", "")
+            if os.environ.get("VAULT_TOKEN_FILE"):
+                tok = Path(os.environ["VAULT_TOKEN_FILE"]).expanduser().read_text().strip()
+            if not tok:
+                sys.exit("the vault needs its API token: VAULT_TOKEN or VAULT_TOKEN_FILE")
+            got = plain("GET", a.vault.rstrip("/") + "/api/v1/videos", {"Authorization": f"Bearer {tok}"})
+            vids = got.get("videos") or []
+            for v in vids:
+                vid = "vault_" + re.sub(r"[^a-z0-9_]+", "_", v["id"].lower()).strip("_")
+                state = v.get("state", "")
+                print(f"{vid:36} {v.get('name', ''):40} {'' if state == 'ready' else state}")
+            if not vids:
+                print("the vault has no videos yet")
+            print("\nPlay one with: had-send.py video <id> --to <display>  (the hub needs video_vault_url set)")
+            return 0
+        if a.hub:
+            got = plain("GET", a.hub.rstrip("/") + "/api/videos")
+            for v in got.get("videos") or []:
+                print(f"{v['id']:36} {v['name']}")
+            for v in (got.get("vault") or {}).get("videos") or []:
+                print(f"{v['id']:36} {v['name']}  (vault)")
+            if (got.get("vault") or {}).get("error"):
+                print(f"the vault: {got['vault']['error']}")
+            return 0
+        sys.exit("say where to list from: --vault URL (or VAULT_URL), or --hub URL")
+    if not a.hub:
+        return None
+    data = video_data(a)
+    if "display" not in data:
+        data["display"] = "all"
+    path = "/api/video" if a.cmd == "video" else "/api/video/stop"
+    if a.dry_run:
+        print(f"POST {a.hub.rstrip('/')}{path}: {json.dumps(data, indent=1)}")
+        return 0
+    got = plain("POST", a.hub.rstrip("/") + path, body=data)
+    shown = got.get("displays") or []
+    if a.cmd == "video":
+        print(f"playing on {', '.join(shown)}" if shown else "no display that plays video is connected")
+    else:
+        print(f"stopped on {', '.join(shown)}" if shown else "nothing was playing")
     return 0
 
 

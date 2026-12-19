@@ -162,3 +162,51 @@ display_sign_clear:
       event_data:
         id: "sign-{{ sign | default('onair') }}"
         clear: true
+
+# Video (docs/video.md): play a library video, or a vault video
+# (video.vault_<id>), on the displays that play video.
+display_video:
+  alias: Play video on displays
+  description: Play a library or video vault video, full screen, with sound where there's a speaker.
+  icon: mdi:play-box
+  mode: queued
+  fields:
+    video:
+      name: Video
+      description: A library video's name or id; vault videos are vault_<id> (e.g. vault_big_buck_bunny)
+      required: true
+      example: vault_big_buck_bunny
+      selector:
+        text:
+    displays:
+      name: Displays
+      description: Names or ids; empty for every display that plays video
+      selector:
+        text:
+          multiple: true
+    volume:
+      name: Volume
+      selector:
+        number: { min: 0, max: 100 }
+  sequence:
+    - event: had_video
+      event_data:
+        video: "{{ video }}"
+        display: "{{ displays if displays else 'all' }}"
+        volume: "{{ volume | default('', true) }}"
+
+display_video_stop:
+  alias: Stop video on displays
+  icon: mdi:stop-circle-outline
+  mode: queued
+  fields:
+    displays:
+      name: Displays
+      description: Names or ids; empty for every display
+      selector:
+        text:
+          multiple: true
+  sequence:
+    - event: had_video_stop
+      event_data:
+        display: "{{ displays if displays else 'all' }}"

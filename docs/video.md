@@ -126,6 +126,25 @@ The token is the vault's `VAULT_API_TOKEN`. Then:
 - If the vault can't be reached, the display shows "the video vault can't
   be reached".
 
+## From the command line
+
+`scripts/had-send.py` fires the same events through Home Assistant
+(`HA_URL`, and a token in `HA_TOKEN` or `HA_TOKEN_FILE`):
+
+```sh
+scripts/had-send.py video "Add salt to the softener" --to Kitchen
+scripts/had-send.py video vault_add_salt_to_the_well_pump_filter --volume 40
+scripts/had-send.py video https://nas.local/intro.mp4 --name Intro --to "Kitchen, Hall"
+scripts/had-send.py video-stop --to Kitchen
+scripts/had-send.py videos --vault http://192.168.1.219:31970   # VAULT_TOKEN: what the vault has ready
+```
+
+`--hub http://host:8390` sends straight to a hub instead (one that lets
+this computer in: the add-on's `lan_admin` option, or a hub run by hand).
+`examples/ha-scripts.yaml` has the same as Home Assistant scripts
+(`display_video`, `display_video_stop`) for dashboards and voice. To add
+videos to a vault from the command line, see the vault's `scripts/vault.py`.
+
 ## HTTP and MQTT
 
 With access to the hub's admin side:
