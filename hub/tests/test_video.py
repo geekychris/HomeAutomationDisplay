@@ -72,7 +72,7 @@ class LibraryTests(unittest.TestCase):
         self.assertGreater(small["q"], big["q"])         # smaller frames for the small board
         self.assertEqual(V.params_for(P4, fps=50)["fps"], 20)   # never more than the display wants
         self.assertEqual(V.parse_query({"w": "99999", "h": "-3", "fps": "x", "q": "1", "s": "444", "a": "1"}),
-                         {"w": 1920, "h": 64, "fps": 15, "q": 2, "s": 444, "a": 1})
+                         {"w": 1920, "h": 64, "fps": 15, "q": 2, "s": 444, "a": 1, "kb": 0})
 
     def test_ffmpeg_args(self):
         p = V.params_for(P4)
@@ -289,6 +289,172 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         # empty video it calls unplayable.
         m, data = await self.fetch(P4, "/missing.mp4", status=502)
         self.assertEqual(data.decode(), "the source said 404 Not Found")
+
+
+class FakeVault:
+    """A video vault, as far as the hub uses one: a list of ready videos,
+    a copy for 9" panels only, the browser preview, and the original."""
+    TOKEN = "t0k"
+
+    def __init__(self, clip: Path | None = None):
+        from aiohttp import web
+        self.clip, self.asked, self.down = clip, [], False
+        app = web.Application()
+        app.router.add_get("/api/v1/videos", self.videos)
+        app.router.add_get("/api/v1/videos/{id}/fit", self.fit)
+        app.router.add_get("/api/v1/videos/{id}/preview.mp4", self.preview)
+        app.router.add_get("/api/v1/videos/{id}/source", self.source)
+        self.server = TestServer(app)
+
+    def authed(self, request):
+        from aiohttp import web
+        self.asked.append((request.path, dict(request.query)))
+        if request.headers.get("Authorization") != f"Bearer {self.TOKEN}":
+            raise web.HTTPUnauthorized()
+
+    async def videos(self, request):
+        from aiohttp import web
+        self.authed(request)
+        if self.down:
+            raise web.HTTPServiceUnavailable()
+        return web.json_response({"videos": [
+            {"id": "well-pump-salt", "name": "Salt for the well pump", "about": "Two bags", "duration": 2},
+            {"id": "", "name": "broken"}]})
+
+    async def fit(self, request):
+        from aiohttp import web
+        self.authed(request)
+        if request.query.get("a") != "1":
+            raise web.HTTPNotFound(text="no copy fits that display")
+        return web.Response(body=b"RIFF-the-p4-copy", content_type="video/x-msvideo",
+                            headers={"X-Vault-Copy": "p4"})
+
+    async def preview(self, request):
+        from aiohttp import web
+        self.authed(request)
+        rng = request.headers.get("Range")
+        if rng:
+            return web.Response(status=206, body=b"mp4", headers={"Content-Range": "bytes 0-2/9"})
+        return web.Response(body=b"preview", content_type="video/mp4")
+
+    async def source(self, request):
+        from aiohttp import web
+        self.authed(request)
+        if not self.clip:
+            raise web.HTTPNotFound()
+        return web.FileResponse(self.clip)
+
+
+class VaultTests(unittest.IsolatedAsyncioTestCase):
+    """The hub with a video vault: its videos join the library, and a
+    display gets the vault's copy, or (none fitting) a live conversion of
+    the vault's original."""
+    clip = None
+
+    async def asyncSetUp(self):
+        from had_hub.vault import Vault
+        self.vault = FakeVault(self.clip)
+        await self.vault.server.start_server()
+        self.hub = Hub(WithFeeds(MockBackend(tick=0, seed=1), Feeds({})), Registry(None),
+                       vault=Vault(str(self.vault.server.make_url("/")), FakeVault.TOKEN))
+        self.client = TestClient(TestServer(make_app(self.hub)))
+        await self.client.start_server()
+        self.poller = asyncio.create_task(self.hub.vault_forever())
+        for _ in range(100):
+            if self.hub._vault_videos:
+                break
+            await asyncio.sleep(0.02)
+
+    async def asyncTearDown(self):
+        self.poller.cancel()
+        await self.hub.vault.close()
+        await self.client.close()
+        await self.vault.server.close()
+
+    async def play(self, hello, **extra):
+        ws = await self.client.ws_connect("/ws")
+        await ws.send_json(hello)
+        for _ in range(40):
+            if json.loads((await ws.receive(timeout=2)).data)["t"] == "layout":
+                break
+        self.hub.video({"video": "vault_well_pump_salt", "display": hello["id"], **extra})
+        for _ in range(40):
+            m = json.loads((await ws.receive(timeout=2)).data)
+            if m["t"] == "video":
+                return m
+        raise AssertionError("no video")
+
+    async def test_vault_videos_join_the_library(self):
+        r = await (await self.client.get("/api/videos")).json()
+        self.assertEqual(r["videos"], [])
+        self.assertEqual([v["id"] for v in r["vault"]["videos"]], ["vault_well_pump_salt"])
+        self.assertEqual(r["vault"]["error"], "")
+        ents = {e["entity_id"]: e for e in await (await self.client.get("/api/entities")).json()}
+        self.assertEqual(ents["video.vault_well_pump_salt"]["attributes"]["vault"], "well-pump-salt")
+        # The hub's own videos stay its own: saving them keeps the vault's out.
+        await self.client.put("/api/videos", json={"videos": [SALT]})
+        r = await (await self.client.get("/api/videos")).json()
+        self.assertEqual([v["name"] for v in r["videos"]], [SALT["name"]])
+        self.assertEqual(len(self.hub.videos), 2)
+
+    async def test_the_display_gets_the_vaults_copy(self):
+        m = await self.play(P4)
+        self.assertEqual(m["n"], "Salt for the well pump")
+        r = await self.client.get(m["p"])
+        self.assertEqual((r.status, await r.read()), (200, b"RIFF-the-p4-copy"))
+        fit = [q for path, q in self.vault.asked if path.endswith("/fit")][-1]
+        self.assertEqual((fit["w"], fit["h"], fit["fps"], fit["a"]), ("1024", "592", "20", "1"))
+
+    async def test_the_virtual_display_plays_the_preview(self):
+        m = await self.play({**P4, "id": "virtual-1", "fw": "virtual"})
+        self.assertTrue(m["src"].endswith(".mp4"))
+        r = await self.client.get(m["src"])
+        self.assertEqual((r.status, await r.read()), (200, b"preview"))
+        r = await self.client.get(m["src"], headers={"Range": "bytes=0-2"})
+        self.assertEqual((r.status, r.headers["Content-Range"]), (206, "bytes 0-2/9"))
+
+    async def test_a_vault_that_goes_away(self):
+        m = await self.play(P4)
+        await self.vault.server.close()
+        r = await self.client.get(m["p"])
+        self.assertEqual((r.status, await r.text()), (502, "the video vault can't be reached"))
+
+    async def test_no_copy_fits_and_no_original(self):
+        # The small board has no copy; the hub would convert the original,
+        # and the vault doesn't keep it: the display hears why.
+        m = await self.play(CYD)
+        r = await self.client.get(m["p"])
+        self.assertEqual(r.status, 502)
+        self.assertEqual(await r.text(), "the source said 404 Not Found")
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+class VaultLiveTests(VaultTests):
+    """With the original kept, a display with no copy gets it converted live."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.clip = Path(cls.tmp.name) / "clip.mp4"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30",
+                        "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(cls.clip)], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    async def test_no_copy_fits_and_no_original(self):
+        m = await self.play(CYD)
+        r = await self.client.get(m["p"])
+        data = await r.read()
+        self.assertEqual((r.status, data[:4]), (200, b"RIFF"))
+        self.assertTrue(any(cc == b"00dc" for cc, _ in avi_chunks(data)))
+
+    async def test_starting_partway_converts_the_original(self):
+        m = await self.play(P4, start=0.5)
+        r = await self.client.get(m["p"])
+        self.assertEqual((await r.read())[:4], b"RIFF")
+        self.assertFalse([p for p, _ in self.vault.asked if p.endswith("/fit")])
 
 
 if __name__ == "__main__":

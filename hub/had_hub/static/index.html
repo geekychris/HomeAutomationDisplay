@@ -530,9 +530,9 @@ function renderAudio() {
 }
 
 // ------------------------------------------------------------ video (the whole hub)
-let videos = [], videosDirty = false, videoUrl = "";
+let videos = [], videosDirty = false, videoUrl = "", vault = null;
 async function loadVideos() {
-  try { videos = (await api("GET", "/api/videos")).videos.map(v => ({ ...v })); } catch { videos = []; }
+  try { const r = await api("GET", "/api/videos"); videos = r.videos.map(v => ({ ...v })); vault = r.vault || null; } catch { videos = []; vault = null; }
   renderVideo();
 }
 function renderVideo() {
@@ -578,6 +578,16 @@ function renderVideo() {
     h("div", { class: "opts-row" },
       h("button", { disabled: videos.length >= 64, onclick: () => { videos.push({ name: "", url: "", about: "" }); markDirty(); renderVideo(); } }, "+ Video"),
       saveV),
+    ...(vault ? [
+      h("h3", { class: "small", style: "margin:12px 0 4px" }, "Video vault"),
+      h("p", { class: "small muted" }, vault.error ? `${vault.url}: ${vault.error}`
+        : h("span", {}, "Converted ahead of time for each kind of display, so these play smoother. Add or remove them in ",
+            h("a", { href: vault.url, target: "_blank" }, "the vault"), ".")),
+      ...vault.videos.map(v => h("div", { class: "row", style: "gap:4px;margin:2px 0" },
+        h("button", { class: "icon", title: "Play it on the display picked above", onclick: () => play({ video: v.id }) }, "▶"),
+        h("span", { style: "flex:1" }, v.name),
+        h("span", { class: "small muted" }, `video.${v.id}`))),
+      vault.videos.length || vault.error ? null : h("p", { class: "small muted" }, "No videos ready in the vault yet.")] : []),
     h("p", { class: "small muted" }, "Automations: fire had_video (video or url, display, volume, start, loop) or had_video_stop. MQTT: had/video[/display]. When one ends, stops or fails, Home Assistant gets had_video_done."));
 }
 

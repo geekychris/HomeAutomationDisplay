@@ -98,6 +98,34 @@ actions:
     event_data: { display: hall }
 ```
 
+## A video vault
+
+Converting a video as it plays costs the hub a CPU core or two per display,
+and a long or large source can stutter. A [video vault](https://github.com/geekychris/video-vault)
+converts each video once, ahead of time, into a copy for each kind of
+display (the 9" panel at 1024x592 and 20 frames a second with sound, the
+3.5" and 2.8" boards at 10 frames a second), with the quality tuned so
+every frame fits the display's buffer and the bitrate suits Wi-Fi.
+
+Point the hub at one: the add-on options `video_vault_url` and
+`video_vault_token` (outside Home Assistant, `--video-vault` and
+`--video-vault-token`, or `HUB_VIDEO_VAULT_URL` and `HUB_VIDEO_VAULT_TOKEN`).
+The token is the vault's `VAULT_API_TOKEN`. Then:
+
+- The vault's ready videos join the library as `video.vault_<id>`
+  entities, refreshed every minute: put them on a display as tiles, play
+  them with `had_video` (`"video": "vault_well_pump_salt"` or the name),
+  MQTT or `POST /api/video`. The admin page lists them under **Video vault**.
+  Add and remove them in the vault's own web page.
+- To play one, the hub asks the vault for the copy that fits the display
+  (`/api/v1/videos/<id>/fit?w&h&fps&s&a&kb`) and passes it on. No ffmpeg
+  runs on the hub.
+- If no copy fits, or the video starts partway (`start`) or loops, the hub
+  converts the vault's kept original live, as for any URL.
+- The virtual display plays the vault's browser preview (H.264).
+- If the vault can't be reached, the display shows "the video vault can't
+  be reached".
+
 ## HTTP and MQTT
 
 With access to the hub's admin side:

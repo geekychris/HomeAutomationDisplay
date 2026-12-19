@@ -95,6 +95,8 @@ def entity_state(video: dict) -> EntityState:
     """The library entry as an entity, so the admin page lists it and a tile
     can show it."""
     attrs = {"friendly_name": video["name"], "url": video["url"]}
+    if video.get("vault"):
+        attrs["vault"] = video["vault"]
     if video.get("about"):
         attrs["about"] = video["about"]
     return EntityState(entity_id(video), "idle", attrs)
@@ -145,11 +147,13 @@ def params_for(hello: dict, quality: int | None = None, fps: int | None = None) 
         "q": _int(quality, 0, 2, 31) or q,
         "s": 444 if hello.get("v444") else 420,
         "a": 1 if hello.get("aud") else 0,
+        "kb": _int(hello.get("vkb"), 0, 0, 4096),   # the largest frame it holds (for the video vault)
     }
 
 
 def query(p: dict) -> str:
-    return "&".join(f"{k}={p[k]}" for k in ("w", "h", "fps", "q", "s", "a"))
+    keys = ("w", "h", "fps", "q", "s", "a") + (("kb",) if p.get("kb") else ())
+    return "&".join(f"{k}={p[k]}" for k in keys)
 
 
 def parse_query(q) -> dict:
@@ -158,17 +162,20 @@ def parse_query(q) -> dict:
     h = _int(q.get("h"), 240, MIN_SIDE, MAX_SIDE) // 16 * 16
     return {"w": w, "h": h, "fps": _int(q.get("fps"), DEFAULT_FPS, 1, MAX_FPS),
             "q": _int(q.get("q"), 8, 2, 31), "s": 444 if str(q.get("s")) == "444" else 420,
-            "a": 1 if str(q.get("a")) == "1" else 0}
+            "a": 1 if str(q.get("a")) == "1" else 0, "kb": _int(q.get("kb"), 0, 0, 4096)}
 
 
-def ffmpeg_args(url: str, p: dict, start: float = 0, loop: bool = False) -> list[str]:
+def ffmpeg_args(url: str, p: dict, start: float = 0, loop: bool = False, headers: str = "") -> list[str]:
     """ffmpeg, reading `url` and writing an AVI of JPEG frames and (if p["a"])
     32 kHz mono PCM to stdout, the picture fitted inside w x h keeping its
-    shape, in multiples of 16."""
+    shape, in multiples of 16. `headers` ("Name: value\r\n"...) go with an
+    http(s) request."""
     args = ["ffmpeg", "-nostdin", "-loglevel", "error"]
     scheme = urlparse(url).scheme
     if scheme in ("http", "https"):
         args += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
+        if headers:
+            args += ["-headers", headers]
     elif scheme == "rtsp":
         args += ["-rtsp_transport", "tcp"]
     if start and start > 0:

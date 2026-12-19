@@ -35,6 +35,8 @@ options:
   radio: []
   mqtt: true
   mqtt_url: ""
+  video_vault_url: ""
+  video_vault_token: ""
 schema:
   lan_admin: bool
   mdns: bool
@@ -51,3 +53,5 @@ schema:
       url: url
   mqtt: bool
   mqtt_url: str?
+  video_vault_url: str?
+  video_vault_token: password?

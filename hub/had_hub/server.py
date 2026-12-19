@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
+import aiohttp
 from aiohttp import WSMsgType, web
 
 from . import __version__
@@ -31,6 +32,7 @@ from . import firmware as F
 from . import messages as M
 from . import scenes as S
 from . import videos as V
+from . import vault as VT
 from . import widgets as W
 from .backends.base import Backend
 from .registry import ConfigError, Registry
@@ -147,8 +149,12 @@ class Hub:
                  firmware: F.Firmware | None = None, auto_update: bool = False,
                  fetch_firmware: bool = False, radio: list[dict] | None = None,
                  messages: M.Messages | None = None, mqtt=None,
-                 calendars: C.Calendars | None = None, todos: T.Todos | None = None) -> None:
+                 calendars: C.Calendars | None = None, todos: T.Todos | None = None,
+                 vault: VT.Vault | None = None) -> None:
         self.backend = backend
+        self.vault = vault                  # the video vault, if one is set (vault.py)
+        self._vault_videos: list[dict] = []
+        self._vault_error = ""
         self.messages = messages or M.Messages(None)
         self.calendars = calendars or C.Calendars(None)
         self.calendars.tz_name = backend.time_zone
@@ -1375,7 +1381,37 @@ class Hub:
 
     @property
     def videos(self) -> list[dict]:
-        return self.registry.videos()
+        """The hub's own library, then the vault's ready videos."""
+        own = self.registry.videos()
+        ids = {v["id"] for v in own}
+        return own + [v for v in self._vault_videos if v["id"] not in ids]
+
+    async def vault_forever(self) -> None:
+        """Keep the vault's list of ready videos, every minute."""
+        while True:
+            try:
+                got = await self.vault.ready()
+                if self._vault_error:
+                    log.info("video vault %s: back", self.vault.url)
+                self._vault_error = ""
+                if got != self._vault_videos:
+                    self._vault_videos = got
+                    self._sync_video_entities()
+                    self._push_video_layouts()
+                    log.info("video vault %s: %d videos", self.vault.url, len(got))
+            except VT.VaultError as err:
+                if str(err) != self._vault_error:
+                    log.warning("video vault %s: %s", self.vault.url, err)
+                self._vault_error = str(err)
+            except Exception:           # never let the loop die
+                log.exception("video vault")
+            await asyncio.sleep(60)
+
+    def _push_video_layouts(self) -> None:
+        """Tiles show the videos' names: send layouts that have any again."""
+        for display_id in list(self.sessions):
+            if any(c["entity"].startswith(V.DOMAIN + ".") for c in self.registry.tiles(display_id)):
+                self.push_layout(display_id)
 
     def _sync_video_entities(self, notify: bool = True) -> None:
         """The library as entities of the hub's own (video.<id>), so the admin
@@ -1400,6 +1436,7 @@ class Hub:
         (seconds in), `loop`, `quality` (2 best .. 31 smallest) and `fps`.
         Raises ConfigError."""
         key, url = data.get("video"), data.get("url")
+        vault_id = None
         if url:
             try:
                 url = V.check_url(url)
@@ -1411,6 +1448,7 @@ class Hub:
             if not item:
                 raise ConfigError(f"no video {key!r} in the library" if key else "say which video or url")
             url, name = item["url"], str(data.get("name") or item["name"])
+            vault_id = item.get("vault")
         try:
             start = max(0.0, float(data.get("start") or 0))
             quality = int(data["quality"]) if data.get("quality") not in (None, "") else None
@@ -1421,7 +1459,7 @@ class Hub:
         loop = data.get("loop") in (True, "true", "yes", 1, "1")
         sid = "v" + hashlib.sha1(f"{url}|{start:g}|{loop}".encode()).hexdigest()[:12]
         self._live_videos.pop(sid, None)
-        self._live_videos[sid] = {"url": url, "start": start, "loop": loop, "name": name}
+        self._live_videos[sid] = {"url": url, "start": start, "loop": loop, "name": name, "vault": vault_id}
         while len(self._live_videos) > MAX_LIVE_VIDEOS:
             del self._live_videos[next(iter(self._live_videos))]
         targets = self.video_targets(data.get("display", data.get("displays")))
@@ -1430,7 +1468,8 @@ class Hub:
             msg = {"t": "video", "p": f"/video/{sid}.avi?{V.query(p)}", "n": E.clip(name, 47),
                    "w": p["w"], "h": p["h"]}
             if s.hello.get("fw") == "virtual":
-                msg["src"] = url        # the browser plays the original itself
+                # the browser plays the original itself (a vault video: its preview)
+                msg["src"] = f"/video/{sid}.mp4" if vault_id else url
             if vol is not None:
                 quiet = self.quiet_volume(s.id)
                 msg["vol"] = vol if quiet is None else min(vol, quiet)
@@ -1461,13 +1500,29 @@ class Hub:
         """A video converted by ffmpeg as it plays (videos.py), for as long as
         the display keeps reading."""
         name = request.match_info["name"]
-        v = self._live_videos.get(name[:-4]) if name.endswith(".avi") else None
+        v = self._live_videos.get(name[:-4]) if name.endswith((".avi", ".mp4")) else None
         if not v:
             raise web.HTTPNotFound(text="no such video")
+        if v.get("vault") and not self.vault:
+            raise web.HTTPBadGateway(text="the video vault isn't set up on this hub")
+        if name.endswith(".mp4"):
+            if not v.get("vault"):
+                raise web.HTTPNotFound(text="no such video")
+            return await self._from_vault(request, self.vault.video_url(v["vault"], "/preview.mp4"), {}, "video/mp4")
         p = V.parse_query(request.query)
+        url, headers = v["url"], ""
+        if v.get("vault"):
+            # The vault's copy for this display, when one fits and it plays
+            # from the start; else convert its original live.
+            if not v["start"] and not v["loop"]:
+                resp = await self._from_vault(request, self.vault.video_url(v["vault"], "/fit"),
+                                              self.vault.fit_params(p, p.get("kb", 0)), "video/x-msvideo")
+                if resp is not None:
+                    return resp
+            url, headers = self.vault.source_url(v["vault"]), self.vault.ffmpeg_headers()
         try:
             proc = await asyncio.create_subprocess_exec(
-                *V.ffmpeg_args(v["url"], p, v["start"], v["loop"]),
+                *V.ffmpeg_args(url, p, v["start"], v["loop"], headers),
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         except FileNotFoundError:
             raise web.HTTPServiceUnavailable(text="ffmpeg is not installed") from None
@@ -1506,6 +1561,37 @@ class Hub:
                 await proc.wait()
         return resp
 
+    async def _from_vault(self, request: web.Request, url: str, params: dict, ctype: str):
+        """Pass a file from the vault on, ranges and all. None when the vault
+        has no copy that fits (404), so the caller converts live instead."""
+        fwd = {k: request.headers[k] for k in ("Range", "If-Range") if k in request.headers}
+        try:
+            r = await self.vault.session().get(url, params=params, headers=fwd)
+        except (aiohttp.ClientError, TimeoutError) as err:
+            log.warning("video vault %s: %s", self.vault.url, err)
+            raise web.HTTPBadGateway(text="the video vault can't be reached") from None
+        try:
+            if r.status == 404 and params:
+                return None
+            if r.status not in (200, 206):
+                raise web.HTTPBadGateway(text=f"the video vault said {r.status} {r.reason}")
+            hdrs = {"Content-Type": ctype, "Cache-Control": "no-cache"}
+            for k in ("Content-Length", "Content-Range", "Accept-Ranges"):
+                if k in r.headers:
+                    hdrs[k] = r.headers[k]
+            resp = web.StreamResponse(status=r.status, headers=hdrs)
+            await resp.prepare(request)
+            log.info("video from the vault to %s: %s%s", request.remote, url.rsplit("/", 2)[-2],
+                     f" (copy {r.headers['X-Vault-Copy']})" if "X-Vault-Copy" in r.headers else "")
+            try:
+                async for chunk in r.content.iter_chunked(65536):
+                    await resp.write(chunk)
+            except (ConnectionError, asyncio.CancelledError, aiohttp.ClientError):
+                pass                    # the display stopped it, or moved on
+            return resp
+        finally:
+            r.release()
+
     async def api_video(self, request: web.Request) -> web.Response:
         try:
             data = await request.json()
@@ -1522,7 +1608,10 @@ class Hub:
         return web.json_response({"displays": self.video_stop(data if isinstance(data, dict) else {})})
 
     async def api_videos(self, request: web.Request) -> web.Response:
-        return web.json_response({"videos": self.videos})
+        out = {"videos": self.registry.videos()}
+        if self.vault:
+            out["vault"] = {"url": self.vault.url, "videos": self._vault_videos, "error": self._vault_error}
+        return web.json_response(out)
 
     async def api_videos_put(self, request: web.Request) -> web.Response:
         try:
@@ -1532,10 +1621,7 @@ class Hub:
             msg = str(err) if isinstance(err, ConfigError) else "send JSON"
             return web.json_response({"error": msg}, status=400)
         self._sync_video_entities()
-        # Tiles show the videos' names: send layouts that have any again.
-        for display_id in list(self.sessions):
-            if any(c["entity"].startswith(V.DOMAIN + ".") for c in self.registry.tiles(display_id)):
-                self.push_layout(display_id)
+        self._push_video_layouts()
         return web.json_response({"videos": videos})
 
     async def _speech(self, text: str, engine: str | None) -> str | None:
@@ -1903,9 +1989,13 @@ def make_app(hub: Hub) -> web.Application:
             hub.mqtt.start()
         if hub.firmware and hub.fetch_firmware:
             asyncio.create_task(fetch_release(hub))
+        vaulter = asyncio.create_task(hub.vault_forever()) if hub.vault else None
         yield
         refresher.cancel()
         expirer.cancel()
+        if vaulter:
+            vaulter.cancel()
+            await hub.vault.close()
         if hub.mqtt:
             await hub.mqtt.stop()
         await hub.backend.stop()

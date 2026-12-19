@@ -60,6 +60,10 @@ later; older displays show a plain value.
   Mosquitto it just waits for one.
 - **mqtt_url**: only for a broker other than the Mosquitto add-on:
   `mqtt://user:password@host:1883`.
+- **video_vault_url**, **video_vault_token**: a video vault
+  (github.com/geekychris/video-vault) and its API token. Its videos join
+  the library as `video.vault_*` entities, converted ahead of time for
+  each kind of display, so they play smoother and spare the hub's CPU.
 - **firmware_download**: at start, download the display firmware released
   with this version of the add-on from GitHub. Turn it off to offer only
   the images you upload.

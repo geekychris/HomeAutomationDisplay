@@ -16,6 +16,12 @@
     a second without sound on the small boards. The add-on image already
     has ffmpeg.
   - The virtual display plays the original URL in the browser.
+- **Video vault**: with `video_vault_url` and `video_vault_token` set,
+  the ready videos of a [video vault](https://github.com/geekychris/video-vault)
+  join the library (`video.vault_*`, refreshed every minute). To play one,
+  the hub passes on the vault's copy made for that kind of display; if
+  none fits, or it starts partway or loops, it converts the vault's
+  original live. The virtual display plays the vault's browser preview.
 - Firmware 0.13.0 (protocol 9). Older firmware gets no video tiles.
 
 ## 0.12.11
