@@ -419,6 +419,7 @@ class VaultTests(unittest.IsolatedAsyncioTestCase):
         r = await self.client.get(m["p"])
         self.assertEqual((r.status, await r.text()), (502, "the video vault can't be reached"))
 
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
     async def test_no_copy_fits_and_no_original(self):
         # The small board has no copy; the hub would convert the original,
         # and the vault doesn't keep it: the display hears why.
