@@ -46,7 +46,7 @@
 #include "ui.h"
 
 #include "sdkconfig.h"
-#if CONFIG_IDF_TARGET_ESP32P4
+#if CONFIG_HAD_LARGE_SCREEN
 #define PER_PAGE 18                 // the hub's MAX_TILES_PER_PAGE_LARGE (screens 800+ wide)
 #else
 #define PER_PAGE 8                  // the hub's MAX_TILES_PER_PAGE
