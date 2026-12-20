@@ -41,6 +41,7 @@ static const char *TAG = "board";
 #define BL_PERCENT         80       // the default level, until the hub says otherwise
 
 const board_info_t *board(void) { return &BOARD.info; }
+int board_boot_button(void) { return 0; }
 
 static void backlight_init(void)
 {
@@ -290,3 +291,4 @@ void board_video_draw(int x, int y, int w, int h, const uint16_t *px)
     xSemaphoreGive(s_lcd_lock);
 }
 void board_video_draw_done(void) {}
+bool board_video_byteswap(void) { return false; }   // unused: the 9"'s video goes through LVGL

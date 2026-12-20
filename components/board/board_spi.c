@@ -30,6 +30,7 @@ static const char *TAG = "board";
 #endif
 
 const board_info_t *board(void) { return &BOARD.info; }
+int board_boot_button(void) { return 0; }
 
 // The SPI bus, shared with the touch controller on boards where it sits on it.
 esp_err_t board_spi_bus(void)
@@ -143,6 +144,8 @@ void board_video_draw_done(void)
     esp_lcd_panel_io_tx_param(s_io, 0x00, NULL, 0);    // NOP, sent once the pixels have gone
     lvgl_port_unlock();
 }
+
+bool board_video_byteswap(void) { return true; }
 
 static int s_level = 100;
 

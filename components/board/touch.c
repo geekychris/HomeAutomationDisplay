@@ -8,12 +8,14 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <string.h>
+#include <stdlib.h>
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/spi_master.h"
 #include "esp_lcd_touch.h"
 #include "esp_lcd_touch_gt911.h"
 #include "esp_lcd_touch_ft5x06.h"
+#include "esp_lcd_panel_io_interface.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_rom_sys.h"
@@ -142,6 +144,75 @@ static bool xpt_read_raw(int *rx, int *ry)
 
 // ---------------------------------------------------------------- capacitive
 
+// ---------------------------------------------------------------- I2C with a timeout
+//
+// IDF's I2C panel IO (esp_lcd_new_panel_io_i2c) waits forever on every
+// transfer. On the 7" CrowPanel S3 about one read in thirty fails, and now
+// and then the I2C driver never hears back about one: the UI task that
+// polls touch then hung until the watchdog restarted the board. This IO
+// does the same transfers with a timeout, so a lost read is just a failed
+// read (counted, and the controller reset after ten, below).
+#define IO_TIMEOUT_MS 50
+
+typedef struct {
+    esp_lcd_panel_io_t base;
+    i2c_master_dev_handle_t dev;
+    int cmd_bytes;
+} timed_io_t;
+
+static size_t put_cmd(const timed_io_t *t, int cmd, uint8_t *b)
+{
+    for (int i = 0; i < t->cmd_bytes; i++) b[i] = (uint8_t)(cmd >> (8 * (t->cmd_bytes - 1 - i)));
+    return t->cmd_bytes;
+}
+
+static esp_err_t timed_rx(esp_lcd_panel_io_t *io, int cmd, void *param, size_t size)
+{
+    timed_io_t *t = __containerof(io, timed_io_t, base);
+    uint8_t b[4];
+    const size_t n = put_cmd(t, cmd, b);
+    return i2c_master_transmit_receive(t->dev, b, n, param, size, IO_TIMEOUT_MS);
+}
+
+static esp_err_t timed_tx(esp_lcd_panel_io_t *io, int cmd, const void *param, size_t size)
+{
+    timed_io_t *t = __containerof(io, timed_io_t, base);
+    uint8_t b[4 + 64];
+    if (size > 64) return ESP_ERR_INVALID_SIZE;
+    size_t n = cmd >= 0 ? put_cmd(t, cmd, b) : 0;
+    if (size) memcpy(b + n, param, size);
+    return i2c_master_transmit(t->dev, b, n + size, IO_TIMEOUT_MS);
+}
+
+static esp_err_t timed_del(esp_lcd_panel_io_t *io)
+{
+    timed_io_t *t = __containerof(io, timed_io_t, base);
+    i2c_master_bus_rm_device(t->dev);
+    free(t);
+    return ESP_OK;
+}
+
+static esp_err_t timed_cbs(esp_lcd_panel_io_t *io, const esp_lcd_panel_io_callbacks_t *cbs, void *ctx) { return ESP_OK; }
+
+// Touch configs only: no control phase, the register address big-endian.
+static esp_err_t timed_io_new(i2c_master_bus_handle_t bus, const esp_lcd_panel_io_i2c_config_t *c,
+                              esp_lcd_panel_io_handle_t *out)
+{
+    timed_io_t *t = calloc(1, sizeof *t);
+    if (!t) return ESP_ERR_NO_MEM;
+    const i2c_device_config_t dc = { .dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = c->dev_addr,
+                                     .scl_speed_hz = c->scl_speed_hz };
+    esp_err_t err = i2c_master_bus_add_device(bus, &dc, &t->dev);
+    if (err != ESP_OK) { free(t); return err; }
+    t->cmd_bytes = c->lcd_cmd_bits / 8;
+    t->base.rx_param = timed_rx;
+    t->base.tx_param = timed_tx;
+    t->base.del = timed_del;
+    t->base.register_event_callbacks = timed_cbs;
+    *out = &t->base;
+    return ESP_OK;
+}
+
 static esp_lcd_touch_handle_t s_tp;
 static esp_lcd_panel_io_handle_t s_io;
 static esp_lcd_panel_io_i2c_config_t s_ioc;
@@ -180,6 +251,33 @@ static bool cap_answers(uint16_t addr)
     return err == ESP_OK;
 }
 
+// The 7" CrowPanel's older boards reset the GT911 through a PCA9557 IO
+// expander at 0x18: its IO0 is the GT911's reset and IO1 its INT, so the
+// sequence (from Elecrow's demo) holds INT low through the reset, which
+// picks address 0x5D. V3.0 boards have no expander and use GPIO 38 (t_rst).
+// True if the expander answered and the reset was done through it.
+#define PCA9557_ADDR 0x18
+static bool pca9557_touch_reset(void)
+{
+    if (!BOARD.t_pca9557 || !s_bus || i2c_master_probe(s_bus, PCA9557_ADDR, 50) != ESP_OK) return false;
+    const i2c_device_config_t dc = { .dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = PCA9557_ADDR,
+                                     .scl_speed_hz = 100 * 1000 };
+    i2c_master_dev_handle_t dev;
+    if (i2c_master_bus_add_device(s_bus, &dc, &dev) != ESP_OK) return false;
+    // Registers: 1 output port, 3 configuration (1 = input).
+    const uint8_t out_low[] = { 0x01, 0x00 }, all_out[] = { 0x03, 0x00 },
+                  rst_high[] = { 0x01, 0x01 }, int_in[] = { 0x03, 0x02 };
+    bool ok = i2c_master_transmit(dev, out_low, 2, 50) == ESP_OK &&
+              i2c_master_transmit(dev, all_out, 2, 50) == ESP_OK;
+    vTaskDelay(pdMS_TO_TICKS(20));
+    ok = ok && i2c_master_transmit(dev, rst_high, 2, 50) == ESP_OK;
+    vTaskDelay(pdMS_TO_TICKS(100));
+    ok = ok && i2c_master_transmit(dev, int_in, 2, 50) == ESP_OK;
+    i2c_master_bus_rm_device(dev);
+    if (ok) ESP_LOGI(TAG, "touch reset through the PCA9557");
+    return ok;
+}
+
 // Pulse the controller's reset line and set it up again.
 static void cap_recover(void)
 {
@@ -194,7 +292,13 @@ static void cap_recover(void)
     // during an update) can leave the I2C driver in an error state: reset
     // the bus. And a GT911 may come back from its reset at its other address.
     i2c_master_bus_reset(s_bus);
-    if (BOARD.t_rst >= 0 && BOARD.touch == TOUCH_GT911 && BOARD.t_int >= 0) {
+    if (pca9557_touch_reset()) {
+        if (s_ioc.dev_addr != ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS) {
+            esp_lcd_panel_io_del(s_io);
+            s_io = NULL;
+            s_ioc.dev_addr = ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS;
+        }
+    } else if (BOARD.t_rst >= 0 && BOARD.touch == TOUCH_GT911 && BOARD.t_int >= 0) {
         // The GT911's own reset sequence (its datasheet): INT held low
         // through the reset picks 0x5D, and held low for 50 ms after it lets
         // the chip finish starting. With INT left floating it came back at
@@ -218,7 +322,7 @@ static void cap_recover(void)
         gpio_set_level(BOARD.t_rst, 1);
         vTaskDelay(pdMS_TO_TICKS(100));
     }
-    if (!s_io && esp_lcd_new_panel_io_i2c(s_bus, &s_ioc, &s_io) != ESP_OK) { s_io = NULL; s_st.stage = 2; return; }
+    if (!s_io && timed_io_new(s_bus, &s_ioc, &s_io) != ESP_OK) { s_io = NULL; s_st.stage = 2; return; }
     if (BOARD.touch == TOUCH_GT911) {
         const uint16_t was = s_ioc.dev_addr;
         if (i2c_master_probe(s_bus, was, 50) != ESP_OK) {
@@ -227,16 +331,13 @@ static void cap_recover(void)
             if (i2c_master_probe(s_bus, other, 50) == ESP_OK) {
                 esp_lcd_panel_io_del(s_io);
                 s_ioc.dev_addr = other;
-                if (esp_lcd_new_panel_io_i2c(s_bus, &s_ioc, &s_io) != ESP_OK) { s_io = NULL; return; }
+                if (timed_io_new(s_bus, &s_ioc, &s_io) != ESP_OK) { s_io = NULL; return; }
                 ESP_LOGI(TAG, "touch controller now at 0x%02x", (unsigned)other);
             }
         }
     }
-    // The driver's own reads wait forever (IDF's I2C panel IO has no
-    // timeout), and a GT911 still coming out of its wedge can hold the bus:
-    // that hung the UI task until the watchdog restarted the board. So the
-    // driver gets the controller back only after it has answered a real read
-    // here, with a timeout.
+    // A GT911 still coming out of its wedge can hold the bus: the driver
+    // gets the controller back only after it has answered a real read here.
     if (!cap_answers(s_ioc.dev_addr)) {
         s_st.stage = 3;
         ESP_LOGW(TAG, "touch controller still not answering; trying again in 3 s");
@@ -265,6 +366,20 @@ static esp_err_t cap_init(void)
     esp_err_t err = i2c_new_master_bus(&bc, &s_bus);
     if (err != ESP_OK) { s_bus = NULL; s_st.stage = 1; s_st.err = err; return err; }
     i2c_master_bus_handle_t bus = s_bus;
+    // Boards whose GT911 is reset through an expander: reset it now, so the
+    // address asked below is the one it will keep. Then the driver must not
+    // pulse t_rst itself (on those boards that pin is not its reset).
+    const bool pca = pca9557_touch_reset();
+    if (!pca && BOARD.t_pca9557 && BOARD.t_rst >= 0) {
+        // V3.0: the reset on a GPIO, INT not wired. Reset it here too, so
+        // the address is settled before it is asked.
+        const gpio_config_t g = { .pin_bit_mask = 1ULL << BOARD.t_rst, .mode = GPIO_MODE_OUTPUT };
+        gpio_config(&g);
+        gpio_set_level(BOARD.t_rst, 0);
+        vTaskDelay(pdMS_TO_TICKS(10));
+        gpio_set_level(BOARD.t_rst, 1);
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
 
     esp_lcd_panel_io_i2c_config_t ioc;
     if (BOARD.touch == TOUCH_GT911) {
@@ -279,10 +394,12 @@ static esp_err_t cap_init(void)
     }
     // 400 kHz. (100 kHz was tried against the 9"'s amplifier noise: the
     // GT911 then kept failing reads even in silence. The cure is the
-    // amplifier cap, BOARD.a_max.)
-    ioc.scl_speed_hz = 400 * 1000;
+    // amplifier cap, BOARD.a_max.) The 7" S3 is the other way round: at
+    // 400 kHz its GT911 read back 0xF0 for every register and one read in
+    // fifteen failed; at 100 kHz, none.
+    ioc.scl_speed_hz = BOARD.t_i2c_khz ? BOARD.t_i2c_khz * 1000 : 400 * 1000;
     s_ioc = ioc;
-    if ((err = esp_lcd_new_panel_io_i2c(bus, &ioc, &s_io)) != ESP_OK) {
+    if ((err = timed_io_new(bus, &ioc, &s_io)) != ESP_OK) {
         s_io = NULL; s_st.stage = 2; s_st.err = err;
         return err;
     }
@@ -294,7 +411,8 @@ static esp_err_t cap_init(void)
     s_tc = (esp_lcd_touch_config_t){
         .x_max = BOARD.t_x_max,
         .y_max = BOARD.t_y_max,
-        .rst_gpio_num = BOARD.t_rst,
+        // Reset already done above on the boards that need it done first.
+        .rst_gpio_num = BOARD.t_pca9557 ? GPIO_NUM_NC : BOARD.t_rst,
         .int_gpio_num = BOARD.t_int,
         .flags = { .swap_xy = BOARD.t_swap_xy, .mirror_x = BOARD.t_mirror_x, .mirror_y = BOARD.t_mirror_y },
     };

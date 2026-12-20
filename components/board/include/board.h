@@ -17,6 +17,10 @@ typedef struct {
 } board_info_t;
 
 const board_info_t *board(void);
+// The BOOT button's GPIO, read as a button once the board is up (hold it to
+// recalibrate touch), or -1 where that pin is busy (the 7" RGB panel's pixel
+// clock is GPIO 0).
+int board_boot_button(void);
 
 // Bring up the panel and add it to esp_lvgl_port. Call after lvgl_port_init(),
 // without the LVGL lock. The backlight stays off until board_backlight().
@@ -62,6 +66,9 @@ void board_audio_end(void);
 // whose frames go through LVGL.
 void board_video_draw(int x, int y, int w, int h, const uint16_t *px);
 void board_video_draw_done(void);
+// Whether board_video_draw() wants its pixels byte-swapped (the SPI panels
+// take RGB565 high byte first) or in the CPU's order (the RGB panel).
+bool board_video_byteswap(void);
 
 // ---------------------------------------------------------------- touch
 

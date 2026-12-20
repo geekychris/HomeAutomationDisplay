@@ -94,6 +94,7 @@ You need one of these boards. Each is its own build:
 | `st7796r` | Sunton ESP32-3248S035R (3.5"), ELEGOO / LCDwiki E32R35T (3.5") and E32R40T (4.0") | ST7796 480×320 | XPT2046 resistive |
 | `sunton35c` | Sunton ESP32-3248S035C (3.5") | ST7796 480×320 | GT911 capacitive |
 | `crowpanel_p4_9` | Elecrow CrowPanel Advanced 9" ESP32-P4 HMI (V1.0-V1.2) | EK79007 1024×600, MIPI DSI | GT911 capacitive |
+| `crowpanel_s3_7` | Elecrow CrowPanel 7.0" ESP32-S3 HMI (800×480) | 800×480, 16-bit RGB | GT911 capacitive |
 
 Connect it by USB. It has a CH340 serial chip; macOS and Linux have
 drivers built in, and Windows may need the CH340 driver. The 9" CrowPanel
@@ -110,6 +111,9 @@ esptool.py --chip esp32 --port /dev/cu.usbserial-110 --baud 460800 \
 # the 9" CrowPanel:
 esptool.py --chip esp32p4 --port /dev/cu.usbserial-110 --baud 460800 \
     write_flash 0x0 home-automation-display-0.6.0-crowpanel_p4_9.bin
+# the 7" CrowPanel (its CH340 is flaky above 230400 baud):
+esptool.py --chip esp32s3 --port /dev/cu.wchusbserial10 --baud 230400 \
+    write_flash 0x0 home-automation-display-<version>-crowpanel_s3_7.bin
 ```
 
 Download `home-automation-display-<version>-<board>.bin` for your board from the
@@ -149,6 +153,20 @@ pins: set **Component config → ESP-Hosted** (`scripts/idf.sh` then
 `idf.py -B build-crowpanel_p4_9 menuconfig`) to a 1-bit bus with D0 on GPIO
 14 and D1 on 15. Boards with a revision 3 ESP32-P4 (Elecrow's V2.0) need
 ESP-IDF 5.5 and are not supported yet.
+
+**The 7" CrowPanel (ESP32-S3)** builds with ESP-IDF 5.4 the same way
+(install it for the `esp32s3` target too):
+
+```sh
+BOARD=crowpanel_s3_7 scripts/flash.sh /dev/cu.wchusbserial10
+```
+
+It has 4 MB of flash, so the app slot is small (1.875 MB) and the image
+nearly fills it. It has no speaker, so the speaker and radio tiles do not
+apply. Elecrow's older boards (V1.0-V2.x) reset the touch controller
+through a PCA9557 IO expander, the V3.0 boards through GPIO 38; the
+firmware handles both. The board must keep running its program from PSRAM
+(`SPIRAM_XIP_FROM_PSRAM`) so the picture survives flash writes.
 
 If you build with `pio run` directly, run `scripts/prepare-idf.sh` once
 first. PlatformIO's ESP-IDF 5.4 comes with a component manager too old to

@@ -16,8 +16,8 @@
 
 // Must match the hub (hub/had_hub/entities.py).
 #define HUB_MAX_PAGES      6
-#if CONFIG_IDF_TARGET_ESP32P4
-#define HUB_MAX_TILES      48       // MAX_TILES_LARGE: the 9" can show 18 a page
+#if CONFIG_HAD_LARGE_SCREEN
+#define HUB_MAX_TILES      48       // MAX_TILES_LARGE: the 9" and 7" show 18 a page
 #else
 #define HUB_MAX_TILES      24
 #endif
@@ -176,7 +176,7 @@ bool hub_msg_remove(const char *id);                // remove (everywhere); "ack
 // Calendars (protocol 5): each calendar tile's events, today on, by its
 // entity. hub_cal_events() copies them (oldest first) and the calendars'
 // names; hub_cal_seq() goes up whenever any changes.
-#if CONFIG_IDF_TARGET_ESP32P4
+#if CONFIG_HAD_LARGE_SCREEN
 #define HUB_MAX_CALS   4
 #define HUB_CAL_EVENTS 24
 #else
@@ -198,7 +198,7 @@ uint32_t hub_cal_seq(void);
 // lists' names and entities (an item's c says which list); hub_todo_seq()
 // goes up whenever any changes. hub_todo_set() ticks (done) or unticks an
 // item: the hub is told, and the copy here changes at once.
-#if CONFIG_IDF_TARGET_ESP32P4
+#if CONFIG_HAD_LARGE_SCREEN
 #define HUB_MAX_TODOS  4
 #define HUB_TODO_ITEMS 80
 #else

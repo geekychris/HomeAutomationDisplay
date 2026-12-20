@@ -28,7 +28,6 @@ static const char *TAG = "display";
 // on the classic ESP32 includes IRAM, where byte access faults.
 #define RAM8 (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
 
-#define BOOT_GPIO 0                 // the BOOT button: hold it to recalibrate touch
 // What the screen takes (two draw buffers of 10 lines, LVGL's objects), plus
 // room for WiFi and the web server to work afterwards.
 #define DISPLAY_RAM_NEEDED(w) (36 * 1024 + (w) * 10 * 2 * 2)
@@ -97,7 +96,10 @@ static void tick(lv_timer_t *t)
     static int n;
     if (++n % 10 == 0) {
         static uint32_t last;
-        ESP_LOGI("screen", "frames %u in 10 s, backlight %d%%", (unsigned)(s_frames - last), board_backlight_get());
+        const board_touch_stats_t ts = board_touch_stats();
+        ESP_LOGI("screen", "frames %u in 10 s, backlight %d%%; touch reads %u failed %u presses %u",
+                 (unsigned)(s_frames - last), board_backlight_get(),
+                 (unsigned)ts.reads, (unsigned)ts.failed, (unsigned)ts.presses);
         last = s_frames;
     }
     if (lv_screen_active() != s_setup) return;      // only Setup shows these
@@ -267,7 +269,7 @@ static void calibrate_begin(void)
 static void boot_button(lv_timer_t *t)
 {
     static int held;
-    held = gpio_get_level(BOOT_GPIO) ? 0 : held + 1;
+    held = gpio_get_level(board_boot_button()) ? 0 : held + 1;
     if (held == 2) calibrate_begin();
 }
 
@@ -448,8 +450,12 @@ esp_err_t display_start(void)
     s_disp = board_display_start();
     if (!s_disp) return ESP_FAIL;
 
-    gpio_config_t boot = { .pin_bit_mask = 1ULL << BOOT_GPIO, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE };
-    gpio_config(&boot);
+    // The BOOT button (hold it to recalibrate touch), where its pin is free.
+    const int boot_gpio = board_boot_button();
+    if (boot_gpio >= 0) {
+        gpio_config_t boot = { .pin_bit_mask = 1ULL << boot_gpio, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE };
+        gpio_config(&boot);
+    }
     board_touch_init();
 
     // LVGL holds its lock while it waits for the panel to finish a frame.
@@ -473,7 +479,7 @@ esp_err_t display_start(void)
     if (esp_task_wdt_add_user("ui", &s_wdt) != ESP_OK) s_wdt = NULL;
     lv_display_add_event_cb(s_disp, on_frame, LV_EVENT_REFR_READY, NULL);
     lv_timer_create(tick, 1000, NULL);
-    lv_timer_create(boot_button, 50, NULL);
+    if (boot_gpio >= 0) lv_timer_create(boot_button, 50, NULL);
     if (!board_touch_calibrated()) calibrate_begin();
     lvgl_port_unlock();
 

@@ -1,0 +1,51 @@
+# 7" Elecrow CrowPanel ESP32-S3 HMI (800x480, RGB parallel panel).
+# On top of the top-level sdkconfig.defaults. Built with idf.py
+# (scripts/idf.sh, BOARD=crowpanel_s3_7), like the 9".
+#
+# ESP32-S3-WROOM-1-N4R8: 4 MB flash (the top-level partitions.csv: two
+# 1.875 MB app slots), 8 MB octal PSRAM holding the two frame buffers.
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_HAD_BOARD_CROWPANEL_S3_7=y
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_USE_MALLOC=y
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384
+CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=32768
+
+# The RGB panel is scanned out of PSRAM continuously. Flash writes (settings,
+# updates) would turn the cache off and stop it; with the program and
+# constants copied to PSRAM (XIP), they no longer need to, so the picture
+# keeps going (Espressif's RGB panel notes). LCD_RGB_ISR_IRAM_SAFE is not
+# needed then, and esp_lvgl_port's frame callback is not in IRAM, which that
+# option requires (it aborts at start).
+CONFIG_SPIRAM_XIP_FROM_PSRAM=y
+# Not LCD_RGB_RESTART_IN_VSYNC: it restarts the scan-out every frame, and
+# when that restart comes late (its interrupt runs from PSRAM here) the
+# panel has already taken the first pixels, so every line came out shifted
+# by a few pixels, the left edge wrapping round to the right. Without it
+# the driver restarts only after a real desync.
+# CONFIG_LCD_RGB_RESTART_IN_VSYNC is not set
+CONFIG_ESP32S3_DATA_CACHE_64KB=y
+CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
+
+# The S3's USB pins (19, 20) are the touch controller's I2C here: no USB
+# console on them. The console is UART0, through the board's CH340.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+
+# Plenty of RAM with the PSRAM: give LVGL and the Wi-Fi stack room back
+# (the top-level file trims them for the 520 KB classic ESP32).
+CONFIG_LV_USE_CLIB_MALLOC=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=32
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=32
+CONFIG_ESP_WIFI_AMPDU_RX_ENABLED=y
+CONFIG_ESP_WIFI_AMPDU_TX_ENABLED=y
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_LWIP_TCP_WND_DEFAULT=32768
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=32
