@@ -26,6 +26,7 @@ from aiohttp import WSMsgType, web
 
 from . import __version__
 from . import entities as E
+from . import glance as G
 from . import calendars as C
 from . import todos as T
 from . import firmware as F
@@ -40,6 +41,7 @@ from .registry import ConfigError, Registry
 log = logging.getLogger(__name__)
 
 PROTO = 7
+GLANCE_DELAY = 2.0     # seconds: a burst of state changes makes one glance refresh
 # Alerts (docs/alerts.md): the display's built-in sounds, and limits.
 SOUNDS = ("chime", "doorbell", "alarm", "timer", "none")
 MAX_ALERT_TITLE = 31
@@ -122,6 +124,8 @@ class DisplaySession:
         self.max_msg = _int_in(hello.get("mm"), TODO_MSG_BYTES, 2048, 65536)
         self.due: dict[tuple, float] = {}   # graph/forecast -> when to send it again
         self.ota: dict | None = None        # the last update progress it reported
+        self.glance_sent: str | None = None # the glance message last sent (glance.py), as JSON
+        self.glance_due = None              # a pending glance refresh (asyncio TimerHandle)
         self._queue: asyncio.Queue = asyncio.Queue(maxsize=256)
         self._writer = asyncio.create_task(self._write())
 
@@ -266,21 +270,27 @@ class Hub:
         inside = a <= t < b if a <= b else (t >= a or t < b)     # across midnight
         return q["volume"] if inside else None
 
-    def layout_msg(self, display_id: str, proto: int = PROTO) -> dict:
+    def _layout_pages(self, display_id: str, proto: int) -> list[dict]:
         d = self.registry.get(display_id) or {}
         s = self.sessions.get(display_id)
         speaker = bool(s and s.hello.get("aud"))
         video = bool(s and s.hello.get("vid"))
-        self._rev += 1
         pages = []
         for p in d.get("pages", []):
-            # A speaker tile only where there is a speaker.
             # A speaker tile only where there is a speaker; a video tile only
             # where video plays.
             tiles = [t for t in (E.tile_def(c["entity"], self.backend.get(c["entity"]), c, proto)
                                  for c in p["tiles"])
                      if t and (t["k"] != "speaker" or speaker) and (t["k"] != "video" or video)]
             pages.append({"n": E.clip(p["name"], E.MAX_PAGE_NAME), "tiles": tiles})
+        return pages
+
+    def layout_msg(self, display_id: str, proto: int = PROTO) -> dict:
+        d = self.registry.get(display_id) or {}
+        s = self.sessions.get(display_id)
+        speaker = bool(s and s.hello.get("aud"))
+        self._rev += 1
+        pages = self._layout_pages(display_id, proto)
         title = d.get("name") or d.get("info", {}).get("name") or display_id
         msg = {"t": "layout", "rev": self._rev, "title": E.clip(title, E.MAX_NAME), "pages": pages}
         if not any(p["tiles"] for p in pages):
@@ -295,6 +305,8 @@ class Hub:
             # The ready-made signs, for the Signs tile's panel.
             msg["sp"] = [{"k": p["key"], "n": p["label"], "bg": int(M.STYLES[p["style"]]["bg"][1:], 16),
                           "ac": int(M.STYLES[p["style"]]["accent"][1:], 16)} for p in self.messages.presets]
+        if proto >= 10:
+            msg["sh"] = 1      # the Signs panel may put a sign on this display only
         if speaker and self.radio:
             msg["radio"] = [{"n": E.clip(r.get("name") or f"Station {i + 1}", 23), "p": f"/stream/{i}.wav"}
                             for i, r in enumerate(self.radio)]
@@ -324,11 +336,55 @@ class Hub:
             s.send(E.state_msg(c["entity"], self.backend.get(c["entity"]), c))
         if self.registry.display_scenes(display_id):
             self._send_active(s, force=True)
+        self.send_glance(s, force=True)
         s.due.clear()
         try:
             asyncio.get_running_loop().create_task(self.send_extras(s))
         except RuntimeError:            # no event loop (a test calling this directly)
             pass
+
+    # ------------------------------------------------------------ the glance screen
+
+    def glance_msg(self, display_id: str, info: dict | None = None) -> dict:
+        info = info or (self.registry.get(display_id) or {}).get("info") or {}
+        s = self.sessions.get(display_id)
+        index: dict[str, int] = {}          # each entity's first tile, as the display counts them
+        flat = [t for p in self._layout_pages(display_id, s.proto if s else G.MIN_PROTO) for t in p["tiles"]]
+        for i, t in enumerate(flat):
+            index.setdefault(t["e"], i)
+        return G.message(self.registry.tiles(display_id), self.backend.get,
+                         self.registry.settings(display_id)["glance"], info, index)
+
+    def send_glance(self, s: DisplaySession, force: bool = False) -> None:
+        """Send a display its glance pages, if it takes them and they changed."""
+        if s.proto < G.MIN_PROTO:
+            return
+        msg = self.glance_msg(s.id, s.hello)
+        text = json.dumps(msg, sort_keys=True)
+        if not force and text == s.glance_sent:
+            return
+        if s.glance_sent is None and not msg["on"] and not force:
+            return
+        s.glance_sent = text
+        s.send(msg)
+
+    def _glance_soon(self, s: DisplaySession) -> None:
+        """A shown entity changed: refresh the glance in a moment, once for a burst of changes."""
+        if s.glance_due is not None or s.proto < G.MIN_PROTO:
+            return
+        if not self.registry.settings(s.id)["glance"]["on"]:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:            # a test calling this directly
+            self.send_glance(s)
+            return
+
+        def run():
+            s.glance_due = None
+            if self.sessions.get(s.id) is s:
+                self.send_glance(s)
+        s.glance_due = loop.call_later(GLANCE_DELAY, run)
 
     # ------------------------------------------------------------ graphs and forecasts
 
@@ -414,9 +470,13 @@ class Hub:
         if e.entity_id.startswith("todo.") and e.entity_id not in self.todos.pushed:
             self.refresh_todo(e.entity_id)           # Home Assistant's count of open items changed
         for s in list(self.sessions.values()):
+            shown = False
             for c in self.registry.tiles(s.id):
                 if c["entity"] == e.entity_id:
                     s.send(E.state_msg(e.entity_id, e, c))
+                    shown = True
+            if shown:
+                self._glance_soon(s)
             if any(e.entity_id in sc.get("entities", {}) for _, sc in self.registry.display_scenes(s.id)):
                 self._send_active(s)
         self._admin_broadcast({"t": "entity", "entity": e.as_dict()})
@@ -604,7 +664,7 @@ class Hub:
                     self.clear_messages(mid)
         elif t == "sign":
             # From a display's Signs panel: a ready-made sign (or, from 0.10.1
-            # firmware, a style), on every display.
+            # firmware, a style), on every display, or with "here" on that one.
             style, key = str(m.get("style") or ""), str(m.get("preset") or "")
             try:
                 minutes = int(m.get("minutes") or 0)
@@ -620,12 +680,27 @@ class Hub:
             else:
                 data = {"type": "sign", "id": f"quick-{style}", "style": style,
                         "text": "until {until}", "source": who}
+            if m.get("here"):
+                # This display only (protocol 10): its own sign, which a newer
+                # one from here replaces, and which leaves the others alone.
+                data["id"] = f"here-{s.id}"[:23]
+                data["displays"] = [s.id]
             if minutes:
                 data["minutes"] = minutes
             try:
                 await self.post_message(data, source=who)
             except ConfigError as err:
                 s.send({"t": "error", "msg": E.clip(str(err), 80)})
+        elif t == "glance":
+            # The glance screen's turn button: seconds a page, 0 to stay on one.
+            try:
+                self.registry.set_settings(s.id, {"glance": {**self.registry.settings(s.id)["glance"],
+                                                             "s": int(m.get("s"))}})
+            except (TypeError, ValueError):
+                s.send({"t": "error", "msg": "bad glance time"})
+                return
+            self.send_glance(s)
+            self._admin_displays()
         elif t == "vid":
             await self._video_report(s, m)
         elif t == "say":
@@ -1305,6 +1380,8 @@ class Hub:
         s = self.sessions.get(display_id)
         if s and s.proto >= 3:
             s.send({"t": "scr", **self.screen_msg(display_id)})
+        if s:
+            self.send_glance(s)
         self._admin_displays()
         return web.json_response(out)
 

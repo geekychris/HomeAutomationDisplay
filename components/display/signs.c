@@ -103,7 +103,7 @@ static char s_status[40] = "No sign";
 static uint32_t s_status_colour;
 static bool s_dirty;                    // shown or hidden changed: pick again, redraw the panel
 // The Signs panel (a Signs tile opens it).
-static lv_obj_t *s_panel, *s_plist, *s_prow;
+static lv_obj_t *s_panel, *s_plist, *s_prow, *s_where;   // s_where: Every / This display
 // End asks first: armed by the first tap, for a few seconds.
 static int64_t s_end_armed_us;
 static char s_end_armed_id[24];
@@ -269,7 +269,7 @@ static void free_id_cb(lv_event_t *e) { lv_free(lv_event_get_user_data(e)); }
 static void on_panel_close(lv_event_t *e)
 {
     if (s_panel) lv_obj_delete_async(s_panel);
-    s_panel = s_plist = s_prow = NULL;
+    s_panel = s_plist = s_prow = s_where = NULL;
 }
 
 static void on_show_id(lv_event_t *e)
@@ -301,6 +301,27 @@ static const struct { const char *label; int minutes; } DURATIONS[] = {
 
 static void presets_draw(void);
 
+// Where a sign put up from here goes: every display, or this one only (a
+// 0.14.0 hub). Kept until the display restarts.
+static bool s_here;
+
+static void where_draw(void)
+{
+    if (!s_where) return;
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t *b = lv_obj_get_child(s_where, i + 1);
+        const bool on = (i == 1) == s_here;
+        lv_obj_set_style_bg_color(b, lv_color_hex(on ? 0x2e6bd6 : 0x3a4048), 0);
+        lv_obj_set_style_border_width(b, on ? PX(2) : 0, 0);
+    }
+}
+
+static void on_where(lv_event_t *e)
+{
+    s_here = (bool)(intptr_t)lv_event_get_user_data(e);
+    where_draw();
+}
+
 static void on_pick(lv_event_t *e)
 {
     const int i = (int)(intptr_t)lv_event_get_user_data(e);
@@ -312,7 +333,7 @@ static void on_duration(lv_event_t *e)
 {
     const int d = (int)(intptr_t)lv_event_get_user_data(e);
     if (s_pick < 0 || s_pick >= s_npresets) return;
-    if (hub_sign_preset_start(s_presets[s_pick].k, DURATIONS[d].minutes)) {
+    if (hub_sign_preset_start(s_presets[s_pick].k, DURATIONS[d].minutes, s_here && hub_sign_here_ok())) {
         s_pick = -1;
         on_panel_close(e);
     }
@@ -347,12 +368,15 @@ static void presets_draw(void)
         lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
         lv_obj_set_style_pad_ver(b, PX(9), 0);
     }
+    // On a small screen the row starts below the bottom: bring it up.
+    lv_obj_update_layout(s_panel);
+    lv_obj_scroll_to_view_recursive(row, LV_ANIM_ON);
 }
 
 static void on_preset(lv_event_t *e)
 {
     const preset_t *p = lv_event_get_user_data(e);
-    if (hub_sign_start(p->style, p->minutes)) on_panel_close(e);
+    if (hub_sign_start(p->style, p->minutes, s_here && hub_sign_here_ok())) on_panel_close(e);
 }
 
 static void panel_list(void)
@@ -442,10 +466,33 @@ void signs_open(void)
     lv_obj_set_flex_flow(s_plist, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(s_plist, PX(6), 0);
 
-    lv_obj_t *l = lv_label_create(s_panel);
-    lv_label_set_text(l, "Put one up, on every display:");
-    lv_obj_set_style_text_font(l, UI.small, 0);
-    lv_obj_set_style_text_color(l, lv_color_hex(0xb0b0b0), 0);
+    s_where = NULL;
+    if (hub_sign_here_ok()) {
+        // Put one up on: [Every display] [This display]
+        s_where = lv_obj_create(s_panel);
+        lv_obj_remove_style_all(s_where);
+        lv_obj_set_size(s_where, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(s_where, LV_FLEX_FLOW_ROW_WRAP);
+        lv_obj_set_flex_align(s_where, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_gap(s_where, PX(6), 0);
+        lv_obj_t *l = lv_label_create(s_where);
+        lv_label_set_text(l, "Put one up on");
+        lv_obj_set_style_text_font(l, UI.small, 0);
+        lv_obj_set_style_text_color(l, lv_color_hex(0xb0b0b0), 0);
+        for (int i = 0; i < 2; i++) {
+            lv_obj_t *b = small_button(s_where, i ? "This display" : "Every display", 0x3a4048, 0xffffff, on_where,
+                                       (void *)(intptr_t)i);
+            lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+            lv_obj_set_style_border_color(b, lv_color_white(), 0);
+            lv_obj_set_style_pad_ver(b, PX(9), 0);
+        }
+        where_draw();
+    } else {
+        lv_obj_t *l = lv_label_create(s_panel);
+        lv_label_set_text(l, "Put one up, on every display:");
+        lv_obj_set_style_text_font(l, UI.small, 0);
+        lv_obj_set_style_text_color(l, lv_color_hex(0xb0b0b0), 0);
+    }
     lv_obj_t *pr = lv_obj_create(s_panel);
     lv_obj_remove_style_all(pr);
     lv_obj_set_size(pr, LV_PCT(100), LV_SIZE_CONTENT);

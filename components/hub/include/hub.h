@@ -244,8 +244,10 @@ typedef struct {
 } hub_sign_t;
 int  hub_signs(hub_sign_t *out, int max);
 // Ask the hub to put up a sign on every display (protocol 6): a style it
-// knows ("on_air", "quiet", ...), for `minutes` (0: until ended).
-bool hub_sign_start(const char *style, int minutes);
+// knows ("on_air", "quiet", ...), for `minutes` (0: until ended). With
+// `here`, on this display only (protocol 10: only if hub_sign_here_ok()).
+bool hub_sign_start(const char *style, int minutes, bool here);
+bool hub_sign_here_ok(void);
 // The hub's ready-made signs (protocol 7, from the layout): key, label and
 // colours, for the Signs panel; and putting one up on every display.
 #define HUB_MAX_PRESETS 12
@@ -255,8 +257,16 @@ typedef struct {
     uint32_t bg, ac;
 } hub_preset_t;
 int  hub_sign_presets(hub_preset_t *out, int max);
-bool hub_sign_preset_start(const char *key, int minutes);
+bool hub_sign_preset_start(const char *key, int minutes, bool here);
 uint32_t hub_signs_seq(void);
+
+// The glance screen's message (protocol 10, docs/glance.md) as the hub sent
+// it, JSON: a copy the caller frees, or NULL if none came. The seq changes
+// with each new one.
+char *hub_glance_copy(void);
+uint32_t hub_glance_seq(void);
+// Seconds a page from now on (0: paused); the hub keeps it.
+bool hub_glance_cadence(int secs);
 
 // The speaker, on boards with one (board_has_audio()).
 #define HUB_MAX_RADIO 16

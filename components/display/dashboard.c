@@ -1095,6 +1095,58 @@ static void turn_page(int by)
 }
 static void on_prev(lv_event_t *e) { turn_page(-1); }
 static void on_next(lv_event_t *e) { turn_page(+1); }
+
+static lv_obj_t *s_glance;
+static void (*s_glance_open)(void);
+static void on_glance(lv_event_t *e) { if (s_glance_open) s_glance_open(); }
+
+void dashboard_glance_button(void (*open)(void))
+{
+    if (!s_glance || open == s_glance_open) return;
+    s_glance_open = open;
+    if (open) lv_obj_remove_flag(s_glance, LV_OBJ_FLAG_HIDDEN);
+    else      lv_obj_add_flag(s_glance, LV_OBJ_FLAG_HIDDEN);
+    if (UI.w < PX(350)) {               // no spare room in the bar: the page name gives some up
+        lv_obj_set_width(s_title, PX(open ? 112 : 140));
+        lv_obj_set_x(s_next, PX(open ? 142 : 170));
+    }
+}
+
+static int s_mark = -1;                 // the tile outlined, an index into the layout's
+static lv_timer_t *s_mark_timer;
+
+static void mark_off(lv_timer_t *t)
+{
+    for (int i = 0; i < s_nui; i++)
+        if (s_ui[i].idx == s_mark) lv_obj_set_style_outline_width(s_ui[i].card, 0, 0);
+    s_mark = -1;
+    lv_timer_pause(t);
+}
+
+void dashboard_show_tile(int idx)
+{
+    hub_lock();
+    const hub_layout_t *L = hub_layout();
+    if (idx >= 0 && idx < L->ntiles) {
+        s_page = L->tiles[idx].page;
+        build_page(L);
+        lv_obj_update_layout(s_grid);
+        for (int i = 0; i < s_nui; i++) {
+            lv_obj_t *c = s_ui[i].card;
+            if (s_ui[i].idx != idx || !c) continue;
+            lv_obj_set_style_outline_color(c, lv_color_hex(C_ACCENT), 0);
+            lv_obj_set_style_outline_opa(c, LV_OPA_COVER, 0);
+            lv_obj_set_style_outline_width(c, PX(2), 0);
+            lv_obj_scroll_to_view(c, LV_ANIM_OFF);
+            s_mark = idx;
+            if (!s_mark_timer) s_mark_timer = lv_timer_create(mark_off, 2500, NULL);
+            lv_timer_reset(s_mark_timer);
+            lv_timer_resume(s_mark_timer);
+        }
+    }
+    hub_unlock();
+}
+
 static void on_gear(lv_event_t *e) { if (s_on_settings) s_on_settings(); }
 
 // ---------------------------------------------------------------- identify
@@ -1320,6 +1372,8 @@ void dashboard_build(lv_obj_t *scr, void (*on_settings)(void))
     lv_obj_align(s_title, LV_ALIGN_LEFT_MID, PX(30), 0);
     lv_label_set_text(s_title, "");
     s_next = bar_button(bar, LV_SYMBOL_RIGHT, on_next, PX(170));
+    s_glance = bar_button(bar, LV_SYMBOL_LIST, on_glance, UI.w < PX(350) ? PX(172) : UI.w - PX(136));
+    lv_obj_add_flag(s_glance, LV_OBJ_FLAG_HIDDEN);
     s_clock = label(bar, &st_small, UI.body);
     lv_label_set_text(s_clock, "--:--");
     lv_obj_align(s_clock, LV_ALIGN_LEFT_MID, UI.w - PX(98), 0);

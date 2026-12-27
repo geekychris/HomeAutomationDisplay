@@ -26,6 +26,7 @@ from . import entities as E
 from . import scenes as S
 from . import widgets as W
 from . import videos as V
+from . import glance as G
 
 DISPLAY_ID = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 ENTITY_ID = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
@@ -223,6 +224,13 @@ def validate_settings(cfg: dict) -> dict:
             except (TypeError, ValueError):
                 raise ConfigError("quiet volume must be a number") from None
             out["quiet"] = {"from": q["from"], "to": q["to"], "volume": vol}
+    if cfg.get("glance") is not None:
+        if not isinstance(cfg["glance"], dict):
+            raise ConfigError("glance must be an object")
+        try:
+            out["glance"] = G.settings(cfg["glance"])
+        except ValueError as err:
+            raise ConfigError(str(err)) from None
     return out
 
 
@@ -275,7 +283,8 @@ class Registry:
 
     def settings(self, display_id: str) -> dict:
         d = self._displays.get(display_id) or {}
-        return {"screen": {**SCREEN_DEFAULTS, **(d.get("screen") or {})}, "quiet": d.get("quiet")}
+        return {"screen": {**SCREEN_DEFAULTS, **(d.get("screen") or {})}, "quiet": d.get("quiet"),
+                "glance": G.settings(d.get("glance"))}
 
     def set_settings(self, display_id: str, cfg: dict) -> dict:
         if not DISPLAY_ID.match(display_id):

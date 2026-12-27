@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.14.0
+
+- **Glance screen** ([docs/glance.md](../docs/glance.md)): a display can
+  show a dashboard while nobody uses it: pages of cards with its sensors'
+  readings and its lights and switches as compact on/off chips ("3 of 7
+  on"), grouped by room (Home Assistant areas) or by type of sensor, and
+  turning every few seconds. A tap goes back to the tiles; a tap on a
+  reading or a chip opens its tile. A button in the top bar opens it
+  again, and one on it sets the seconds a page or pauses it. Turn it on
+  per display in Screen & sound.
+- A display's Signs panel asks where a sign goes: every display, or this
+  display only. The admin page's sign form already had this choice.
+- The 7" CrowPanel ESP32-S3 (`crowpanel_s3_7`) is a release board.
+- Firmware 0.14.0 (protocol 10). Older firmware gets no glance screen.
+
 ## 0.13.0
 
 - **Video** ([docs/video.md](../docs/video.md)): play a video from a URL

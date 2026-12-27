@@ -1,4 +1,4 @@
-# Display protocol (version 9)
+# Display protocol (version 10)
 
 How a display and the hub talk. The firmware (`components/hub/hub.c`), the
 virtual display (`hub/had_hub/static/virtual.html`) and the hub
@@ -89,6 +89,17 @@ the acknowledged ones. It goes from every display. `{"t":"del","id":"garage"}`
 
 **say**: the speaker tile's speech test: the hub speaks `msg` back on this
 display (an `alert` with speech). `{"t":"say","msg":"This is Kitchen."}`
+
+**glance** (protocol 10): the glance screen's turn button: `s` seconds a
+page from now on, 0 for paused. The hub saves it and sends the `glance`
+message back. `{"t":"glance","s":30}`
+
+**sign**: the Signs panel puts up a sign, a ready-made one (`preset`,
+protocol 7) or a style (`style`, protocol 6), for `minutes` (0: until
+ended), on every display. With `here` (protocol 10, only when the layout
+has `"sh":1`) it goes on this display only, as the sign `here-<display id>`,
+which the next one from here replaces.
+`{"t":"sign","preset":"call","minutes":30,"here":1}`
 
 **todo** (protocol 8): someone ticked (`done`) or unticked (`open`) an item
 on a to-do tile. `e` is the item's list (one of the tile's `ce`), `i` the
@@ -346,6 +357,21 @@ down by its own clock; each line `t` (with `[#rrggbb]…[/]` colour marks),
 
 ```json
 {"t":"signs","l":[{"id":"onair","lay":0,"bg":8000267,"fg":16777215,"ac":16726832,"pl":1,"ttl":"ON AIR","end":1796950800,"snd":"","vol":100,"ln":[{"t":"Recording","z":3,"a":1}]}]}
+```
+
+**glance** (protocol 10, [glance.md](glance.md)): the glance screen, a
+dashboard the display shows while nobody uses it. Sent after `layout`,
+when its settings change, and (at most every 2 s) when something on it
+changes. `on` 0 turns it off; `s` seconds per page (0: paused); `idle` seconds
+untouched before it opens (0: only once, at start). `pg` are the pages,
+laid out by the hub for this screen: each has a title `n` and columns
+`col` of cards. A card has a title `h`, an on/off summary `ks`, rows `r`
+(`n` name, `v` value, `u` unit, `l` level 1 warn / 2 bad, `x` a note such
+as a thermostat's mode) and chips `k` (`n` name, `o` 1 when on). `i` on a row or chip is
+its tile, counted from 0 through all the layout's pages: a tap opens it.
+
+```json
+{"t":"glance","on":1,"s":10,"idle":120,"pg":[{"n":"Living room, Garage","col":[[{"h":"Living room","ks":"1 of 2 on","r":[{"n":"Temperature","v":"68.5","u":"°F"}],"k":[{"n":"Lamp","o":1},{"n":"Ceiling","o":0}]}],[{"h":"Garage","r":[{"n":"Door","v":"Open","l":1}]}]]}]}
 ```
 
 **unpop** (protocol 4): close that popup if it is showing; it was

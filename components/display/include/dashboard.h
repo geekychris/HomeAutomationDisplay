@@ -9,3 +9,8 @@ void dashboard_build(lv_obj_t *scr, void (*on_settings)(void));
 void dashboard_inset_top(int px);
 // The top bar's height, where a banner starts.
 int dashboard_bar_height(void);
+// A button in the top bar that opens the glance screen; NULL takes it away.
+void dashboard_glance_button(void (*open)(void));
+// Turn to the page with this tile (an index into hub_layout()->tiles) and
+// outline it for a moment. Takes the hub lock.
+void dashboard_show_tile(int idx);

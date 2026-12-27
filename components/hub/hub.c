@@ -28,9 +28,9 @@ static const char *TAG = "hub";
 void hub_web_start(void);         // hub_web.c
 void hub_video_hello(char *buf, size_t n);   // video.c: what video this display takes
 
-#define PROTO        9           // 2: graph, gauge, weather and media tiles, wide tiles; 3: calc tiles, alerts;
+#define PROTO        10          // 2: graph, gauge, weather and media tiles, wide tiles; 3: calc tiles, alerts;
                                     // 4: messages; 5: calendars, signs; 6: signs tiles; 7: ready-made signs;
-                                    // 8: to-do lists; 9: video
+                                    // 8: to-do lists; 9: video; 10: the glance screen
 #if CONFIG_HAD_LARGE_SCREEN
 #define MAX_MSG      32768          // a long to-do list (80 items) is ~10 KB
 #else
@@ -165,14 +165,14 @@ static void on_screen(const cJSON *j);
 
 static void cal_forget(void);
 static void todo_forget(void);
-static void presets_from(const cJSON *sp);
+static void presets_from(const cJSON *layout);
 
 static void on_layout(const cJSON *m)
 {
     hub_lock();
     cal_forget();                       // the hub sends each calendar tile's events again
     todo_forget();                      // and each to-do tile's items
-    presets_from(cJSON_GetObjectItem(m, "sp"));
+    presets_from(m);
     hub_layout_t *L = &s_layout;
     const uint32_t gen = L->gen + 1;
     memset(L, 0, sizeof(*L));
@@ -672,6 +672,7 @@ typedef struct {
     uint32_t   sseq;
     hub_preset_t preset[HUB_MAX_PRESETS];
     int        npreset;
+    bool       here;                    // the hub can put a sign on this display only
 } calsigns_t;
 static calsigns_t *s_cs;
 
@@ -891,10 +892,46 @@ int hub_signs(hub_sign_t *out, int max)
 
 uint32_t hub_signs_seq(void) { return s_cs ? s_cs->sseq : 0; }
 
+// The glance screen (protocol 10, docs/glance.md): the hub lays the pages
+// out, so the message is kept as it came and glance.c parses it to draw.
+static char *s_glance;
+static uint32_t s_glance_seq;
+
+static void on_glance(const char *text)
+{
+    char *copy = strdup(text);
+    if (!copy) { ESP_LOGW(TAG, "no memory for the glance pages"); return; }
+    hub_lock();
+    free(s_glance);
+    s_glance = copy;
+    s_glance_seq++;
+    hub_unlock();
+}
+
+char *hub_glance_copy(void)
+{
+    hub_lock();
+    char *out = s_glance ? strdup(s_glance) : NULL;
+    hub_unlock();
+    return out;
+}
+
+uint32_t hub_glance_seq(void) { return s_glance_seq; }
+
+bool hub_glance_cadence(int secs)
+{
+    char buf[40];
+    return hub_send_raw(buf, snprintf(buf, sizeof(buf), "{\"t\":\"glance\",\"s\":%d}", secs));
+}
+
 // With the lock held (from on_layout).
-static void presets_from(const cJSON *sp)
+// The layout's ready-made signs ("sp") and whether a sign may go on this
+// display only ("sh").
+static void presets_from(const cJSON *layout)
 {
     if (!s_cs) return;
+    const cJSON *sp = cJSON_GetObjectItem(layout, "sp");
+    s_cs->here = num_or(cJSON_GetObjectItem(layout, "sh"), 0) > 0;
     s_cs->npreset = 0;
     const cJSON *j;
     cJSON_ArrayForEach(j, sp) {
@@ -918,17 +955,21 @@ int hub_sign_presets(hub_preset_t *out, int max)
     return n;
 }
 
-bool hub_sign_preset_start(const char *key, int minutes)
+bool hub_sign_here_ok(void) { return s_cs && s_cs->here; }
+
+bool hub_sign_preset_start(const char *key, int minutes, bool here)
 {
-    char buf[96];
-    const int n = snprintf(buf, sizeof(buf), "{\"t\":\"sign\",\"preset\":\"%.15s\",\"minutes\":%d}", key, minutes);
+    char buf[112];
+    const int n = snprintf(buf, sizeof(buf), "{\"t\":\"sign\",\"preset\":\"%.15s\",\"minutes\":%d%s}", key, minutes,
+                           here ? ",\"here\":1" : "");
     return hub_send_raw(buf, n);
 }
 
-bool hub_sign_start(const char *style, int minutes)
+bool hub_sign_start(const char *style, int minutes, bool here)
 {
-    char buf[96];
-    const int n = snprintf(buf, sizeof(buf), "{\"t\":\"sign\",\"style\":\"%.20s\",\"minutes\":%d}", style, minutes);
+    char buf[112];
+    const int n = snprintf(buf, sizeof(buf), "{\"t\":\"sign\",\"style\":\"%.20s\",\"minutes\":%d%s}", style, minutes,
+                           here ? ",\"here\":1" : "");
     return hub_send_raw(buf, n);
 }
 
@@ -983,6 +1024,8 @@ static void on_message(const char *text)
         on_todo(m);
     } else if (!strcmp(t, "signs")) {
         on_signs(m);
+    } else if (!strcmp(t, "glance")) {
+        on_glance(text);
     } else if (!strcmp(t, "msgs")) {
         on_msgs(m);
     } else if (!strcmp(t, "pop")) {

@@ -430,6 +430,7 @@ function renderScreenSound(d) {
   const ss = ssDraft[d.id] ||= {
     screen: { ...(d.screen || {}) },
     quiet: d.quiet ? { ...d.quiet } : null,
+    glance: { on: false, by: "room", s: 10, idle_min: 2, ...(d.glance || {}) },
     dirty: false,
   };
   const scr = ss.screen;
@@ -446,13 +447,15 @@ function renderScreenSound(d) {
   const q = ss.quiet || { from: "22:00", to: "07:00", volume: 20 };
   const saveBtn = h("button", { disabled: !ss.dirty, onclick: async () => {
     try {
-      await api("PUT", `/api/displays/${d.id}/settings`, { screen: scr, quiet: ss.quiet });
+      await api("PUT", `/api/displays/${d.id}/settings`, { screen: scr, quiet: ss.quiet, glance: ss.glance });
       delete ssDraft[d.id];
       say("Screen and sound settings saved — the display has them.");
     } catch (err) { say(err.message, true); }
   } }, "Save screen & sound");
   const old = (d.info?.fw || "0").split(".").map(Number);
   const tooOld = old[0] === 0 && old[1] < 8;
+  const g = ss.glance;
+  const glanceOld = old[0] === 0 && old[1] < 14;
   return h("details", { class: "grp", open: ss.dirty || undefined, style: "margin-top:12px" },
     h("summary", {}, h("span", { class: "caret" }, "▶"), h("span", { class: "gname" }, "Screen & sound")),
     tooOld ? h("p", { class: "small muted" }, "Needs firmware 0.8.0 or later on this display.") : null,
@@ -479,6 +482,20 @@ function renderScreenSound(d) {
         h("input", { type: "time", value: q.to, oninput: e => { ss.quiet.to = e.target.value; changed(); } }),
         " alerts at most ", h("input", { type: "number", min: 0, max: 100, value: q.volume, style: "width:56px",
           oninput: e => { ss.quiet.volume = Number(e.target.value); changed(); } }), "%") : null),
+    h("div", { class: "opts-row" },
+      h("label", { title: "A dashboard of this display's sensors and switches, shown while nobody is using it. A tap goes back to the tiles." },
+        h("input", { type: "checkbox", checked: g.on || undefined,
+          onchange: e => { g.on = e.target.checked; changed(); renderEditor(); } }), " Glance screen"),
+      g.on ? h("span", {},
+        " group by ", h("select", { onchange: e => { g.by = e.target.value; changed(); } },
+          ...[["room", "room"], ["type", "type of sensor"]].map(([v, t]) => h("option", { value: v, selected: g.by === v }, t))),
+        ", next page every ", h("input", { type: "number", min: 0, max: 600, value: g.s, title: "0 stays on the page; swipe the display to turn it", style: "width:56px",
+          oninput: e => { g.s = Number(e.target.value); changed(); } }), " s (0: paused), back to it after ",
+        h("select", { onchange: e => { g.idle_min = Number(e.target.value); changed(); } },
+          ...[[0, "never (its button only)"], [1, "1 minute"], [2, "2 minutes"], [5, "5 minutes"], [10, "10 minutes"], [30, "30 minutes"]]
+            .map(([v, t]) => h("option", { value: v, selected: g.idle_min === v }, t))),
+        " untouched") : null),
+    g.on && glanceOld ? h("p", { class: "small muted" }, "The glance screen needs firmware 0.14.0 or later on this display.") : null,
     h("div", { class: "row", style: "margin-top:6px" }, saveBtn));
 }
 
