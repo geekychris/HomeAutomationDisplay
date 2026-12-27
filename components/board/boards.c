@@ -10,6 +10,7 @@
 #define BOARD_ID_ST7796R        "st7796r"
 #define BOARD_ID_SUNTON35C      "sunton35c"
 #define BOARD_ID_CROWPANEL_P4_9 "crowpanel_p4_9"
+#define BOARD_ID_CROWPANEL_S3_7 "crowpanel_s3_7"
 
 #if CONFIG_HAD_BOARD_CYD28
 #define BOARD_ID BOARD_ID_CYD28
@@ -67,6 +68,25 @@ const board_def_t BOARD = {
     // 7/9/10.1" boards (example/V1.2/Micropython/speaker.py). Its enable on
     // GPIO 30 is active low: the example writes `not state`.
     .audio = true, .a_bclk = 22, .a_ws = 21, .a_dout = 23, .a_en = 30, .a_en_low = true, .a_max = 42,
+};
+
+#elif CONFIG_HAD_BOARD_CROWPANEL_S3_7
+#define BOARD_ID BOARD_ID_CROWPANEL_S3_7
+// Elecrow CrowPanel 7.0" ESP32-S3 HMI (ESP32-S3-WROOM-1-N4R8: 4 MB flash, 8 MB
+// octal PSRAM). 800x480 on a 16-bit RGB parallel bus (board_rgb.c), already
+// landscape. GT911 touch on I2C 19/20 (its INT is not wired to the S3): reset
+// by a PCA9557 expander on the older boards, by GPIO 38 on V3.0. Backlight on
+// GPIO 2. From Elecrow's V3.0 ESP-IDF example
+// (github.com/Elecrow-RD/CrowPanel-7.0-HMI-ESP32-Display-800x480).
+const board_def_t BOARD = {
+    .info = { BOARD_ID_CROWPANEL_S3_7, "7\" CrowPanel ESP32-S3", 800, 480 },
+    .lcd = LCD_RGB, .pclk_mhz = 15, .rst = -1,
+    .de = 41, .vsync = 40, .hsync = 39, .pclk = 0,
+    .data = { 15, 7, 6, 5, 4,  9, 46, 3, 8, 16, 1,  14, 21, 47, 48, 45 },
+    .hfp = 40, .hpw = 48, .hbp = 40, .vfp = 1, .vpw = 31, .vbp = 13, .pclk_neg = true,
+    .bl = 2,
+    .touch = TOUCH_GT911, .t_sda = 19, .t_scl = 20, .t_int = -1, .t_rst = 38, .t_pca9557 = true, .t_i2c_khz = 100,
+    .t_x_max = 800, .t_y_max = 480,
 };
 
 #else

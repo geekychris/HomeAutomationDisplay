@@ -7,6 +7,10 @@ if(IDF_TARGET STREQUAL "esp32p4")
     # MIPI DSI panel (board_dsi.c), WiFi through the ESP32-C6 coprocessor.
     list(APPEND srcs "board_dsi.c")
     list(APPEND reqs esp_hw_support esp_driver_ledc espressif__esp_lcd_ek79007)
+elseif(IDF_TARGET STREQUAL "esp32s3")
+    # RGB parallel panel (board_rgb.c): the 7" CrowPanel.
+    list(APPEND srcs "board_rgb.c")
+    list(APPEND reqs esp_driver_ledc esp_psram)
 else()
     list(APPEND srcs "board_spi.c")
     list(APPEND reqs espressif__esp_lcd_ili9341 espressif__esp_lcd_st7796)

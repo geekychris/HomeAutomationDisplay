@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include "board.h"
 
-typedef enum { LCD_ILI9341, LCD_ST7796, LCD_EK79007 } lcd_chip_t;
+typedef enum { LCD_ILI9341, LCD_ST7796, LCD_EK79007, LCD_RGB } lcd_chip_t;   // LCD_RGB: a 16-bit RGB parallel panel (board_rgb.c)
 
 typedef enum {
     TOUCH_XPT2046_GPIO,     // resistive, bit-banged on pins of its own
@@ -23,6 +23,12 @@ typedef struct {
     bool bgr;               // colour order BGR rather than RGB
     bool invert;            // the panel needs its colours inverted
     bool swap_xy, mirror_x, mirror_y;   // native orientation -> landscape
+    // RGB parallel panels (LCD_RGB) only: sync pins, the 16 data pins in
+    // esp_lcd's order (B0-B4, G0-G5, R0-R4) and the timings.
+    int de, vsync, hsync, pclk;
+    int data[16];
+    int hfp, hpw, hbp, vfp, vpw, vbp;   // porches and sync pulse widths, in pixels and lines
+    bool pclk_neg;                      // data sampled on PCLK's falling edge
     int bl;                 // backlight GPIO
     bool bl_low;            // backlight on when the pin is low
 
@@ -31,8 +37,11 @@ typedef struct {
     int t_sclk, t_mosi, t_miso;         // XPT2046_GPIO only
     int t_cs, t_irq;                    // XPT2046 (IRQ low = touched; -1: none)
     int t_sda, t_scl, t_int, t_rst;     // I2C touch (-1: not connected)
+    int t_i2c_khz;                      // I2C touch clock (0: 400 kHz)
     int t_x_max, t_y_max;               // I2C touch: its own coordinate range
     bool t_swap_xy, t_mirror_x, t_mirror_y;   // I2C touch -> landscape screen
+    bool t_pca9557;         // GT911 reset through a PCA9557 IO expander (0x18) when one answers,
+                            // else through t_rst (the 7" CrowPanel: older boards have the expander)
 
     // Audio out: an I2S amplifier (audio.c). Only boards with a speaker.
     bool audio;

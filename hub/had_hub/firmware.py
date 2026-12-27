@@ -35,7 +35,7 @@ MAX_IMAGE = 8 * 1024 * 1024     # the P4's slot is 7 MB, the small boards' 1.875
 RELEASE_URL = ("https://github.com/geekychris/HomeAutomationDisplay/releases/download/"
                "v{version}/home-automation-display-{version}-{env}-app.bin")
 # The build names (PlatformIO environments, as in the release file names).
-RELEASE_ENVS = ("cyd", "st7796r", "sunton35c", "crowpanel_p4_9")
+RELEASE_ENVS = ("cyd", "st7796r", "sunton35c", "crowpanel_p4_9", "crowpanel_s3_7")
 
 
 class FirmwareError(ValueError):

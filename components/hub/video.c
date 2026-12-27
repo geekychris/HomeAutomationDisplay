@@ -40,7 +40,11 @@
 #include "driver/jpeg_decode.h"
 #define BIG 1
 #else
+#if CONFIG_IDF_TARGET_ESP32S3
+#include "esp32s3/rom/tjpgd.h"
+#else
 #include "esp32/rom/tjpgd.h"
+#endif
 #define BIG 0
 #endif
 
@@ -577,7 +581,8 @@ void hub_video_frame_release(void) {}
 typedef struct {
     const uint8_t *data;
     uint32_t size, pos;
-    uint16_t *band[2];              // RGB565, byte-swapped for the panel
+    uint16_t *band[2];              // RGB565, byte-swapped for SPI panels (swap)
+    bool     swap;                  // board_video_byteswap()
     int      which;                 // the band being filled
     int      band_h;                // rows a band holds (the MCU's height)
     int      band_cap;              // rows the bands were allocated for
@@ -619,7 +624,7 @@ static UINT jout(JDEC *jd, void *bitmap, JRECT *r)
         uint16_t *row = band + (y - band_top) * d->w;
         for (int x = r->left; x <= r->right; x++, p += 3) {
             const uint16_t c = (uint16_t)((p[0] & 0xF8) << 8 | (p[1] & 0xFC) << 3 | p[2] >> 3);
-            if (x < d->w) row[x] = (uint16_t)(c >> 8 | c << 8);
+            if (x < d->w) row[x] = d->swap ? (uint16_t)(c >> 8 | c << 8) : c;
         }
     }
     return 1;
@@ -656,7 +661,7 @@ static const char *play(const req_t *r)
     if (!avi_open(&avi, net_read, &net, &info)) { net_close(&net); return s_stop ? "" : "not a video this display can play"; }
     if (info.video < 0 || !info.mjpeg) { net_close(&net); return "not an MJPEG video"; }
     const uint32_t us_frame = info.us_per_frame >= 10000 && info.us_per_frame <= 2000000 ? info.us_per_frame : 100000;
-    dec_t d = { .top = -1 };
+    dec_t d = { .top = -1, .swap = board_video_byteswap() };
     uint8_t *jbuf = malloc(frame_cap);
     void *work = malloc(4096);
     if (!jbuf || !work || !bands(&d, W, 8)) { err = "not enough memory free for video"; goto out; }

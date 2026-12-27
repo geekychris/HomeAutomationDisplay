@@ -31,7 +31,7 @@ void hub_video_hello(char *buf, size_t n);   // video.c: what video this display
 #define PROTO        9           // 2: graph, gauge, weather and media tiles, wide tiles; 3: calc tiles, alerts;
                                     // 4: messages; 5: calendars, signs; 6: signs tiles; 7: ready-made signs;
                                     // 8: to-do lists; 9: video
-#if CONFIG_IDF_TARGET_ESP32P4
+#if CONFIG_HAD_LARGE_SCREEN
 #define MAX_MSG      32768          // a long to-do list (80 items) is ~10 KB
 #else
 #define MAX_MSG      8192           // a full layout is ~3 KB
@@ -47,8 +47,8 @@ static SemaphoreHandle_t lock_handle(void)
     if (!s_lock) s_lock = xSemaphoreCreateMutexStatic(&s_lock_buf);   // first use is from app_main
     return s_lock;
 }
-#if CONFIG_IDF_TARGET_ESP32P4
-// On the P4 the model lives in PSRAM, allocated by hub_start(). Kept static,
+#if CONFIG_HAD_LARGE_SCREEN
+// On the P4 (and the 7" S3) the model lives in PSRAM, allocated by hub_start(). Kept static,
 // its 10 KB pushes the early allocations ESP-Hosted makes from a constructor
 // out of the first heap region and into the one still holding the startup
 // stack, which corrupts it: a boot loop with a different assert each time.
@@ -1348,10 +1348,12 @@ esp_err_t hub_start(void)
     // "p4-" on the ESP32-P4 ones.
 #if CONFIG_IDF_TARGET_ESP32P4
     snprintf(s_id, sizeof(s_id), "p4-%02x%02x%02x", mac[3], mac[4], mac[5]);
+#elif CONFIG_IDF_TARGET_ESP32S3
+    snprintf(s_id, sizeof(s_id), "s3-%02x%02x%02x", mac[3], mac[4], mac[5]);
 #else
     snprintf(s_id, sizeof(s_id), "cyd-%02x%02x%02x", mac[3], mac[4], mac[5]);
 #endif
-#if CONFIG_IDF_TARGET_ESP32P4
+#if CONFIG_HAD_LARGE_SCREEN
     s_layout_p = heap_caps_calloc(1, sizeof(hub_layout_t), MALLOC_CAP_SPIRAM);
     if (!s_layout_p) return ESP_ERR_NO_MEM;
     s_msgs = heap_caps_calloc(1, sizeof(msgs_t), MALLOC_CAP_SPIRAM);

@@ -289,7 +289,7 @@ static void draw_compact(lv_obj_t *b, int n, uint32_t now)
 void todo_draw(lv_obj_t *b, const char *entity, int span, bool big)
 {
     lv_obj_clean(b);
-#if CONFIG_IDF_TARGET_ESP32P4
+#if CONFIG_HAD_LARGE_SCREEN
     if (!s_it) s_it = heap_caps_malloc(sizeof(hub_todo_t) * HUB_TODO_ITEMS, MALLOC_CAP_SPIRAM);
 #endif
     if (!s_it && !(s_it = malloc(sizeof(hub_todo_t) * HUB_TODO_ITEMS))) return;

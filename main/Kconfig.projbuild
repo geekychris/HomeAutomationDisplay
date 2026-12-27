@@ -49,6 +49,7 @@ config HAD_TZ
 choice HAD_BOARD
     prompt "Board"
     default HAD_BOARD_CROWPANEL_P4_9 if IDF_TARGET_ESP32P4
+    default HAD_BOARD_CROWPANEL_S3_7 if IDF_TARGET_ESP32S3
     default HAD_BOARD_CYD28
     help
         Which display board this is built for: its panel, touch controller
@@ -71,7 +72,18 @@ choice HAD_BOARD
     config HAD_BOARD_CROWPANEL_P4_9
         bool "9\" Elecrow CrowPanel Advanced ESP32-P4 (1024x600)"
         depends on IDF_TARGET_ESP32P4
+    config HAD_BOARD_CROWPANEL_S3_7
+        bool "7\" Elecrow CrowPanel ESP32-S3 (800x480, RGB panel)"
+        depends on IDF_TARGET_ESP32S3
 endchoice
+
+config HAD_LARGE_SCREEN
+    bool
+    default y if HAD_BOARD_CROWPANEL_P4_9 || HAD_BOARD_CROWPANEL_S3_7
+    help
+        Screens 800 or more pixels wide, on boards with PSRAM: the hub sends
+        them the large layout (18 tiles a page, 48 in all) and longer lists,
+        and the firmware keeps those in PSRAM. Set by the board.
 
 config HAD_LCD_INVERT
     bool "Invert the panel's colours (from the board's default)"
