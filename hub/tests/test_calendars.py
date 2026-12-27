@@ -157,6 +157,31 @@ class HubTests(unittest.IsolatedAsyncioTestCase):
         await ws.send_json({"t": "sign", "style": "disco", "minutes": 5})
         self.assertIn("not a sign", (await self.until(ws, "error"))["msg"])
 
+    async def test_sign_on_this_display_only(self):
+        for d in ("p4-a", "p4-b"):
+            await self.client.put(f"/api/displays/{d}", json={"name": d, "pages": [
+                {"name": "x", "tiles": [{"entity": "tool.signs"}]}]})
+        ws = await self.connect("p4-a", proto=10)
+        self.assertEqual((await self.until(ws, "layout"))["sh"], 1)
+        await self.until(ws, "signs")
+        await ws.send_json({"t": "sign", "preset": "call", "minutes": 30, "here": 1})
+        sign = (await self.until(ws, "signs"))["l"][0]
+        self.assertEqual(sign["id"], "here-p4-a")
+        m = self.hub.messages.get("here-p4-a")
+        self.assertEqual(m["displays"], ["p4-a"])
+        self.assertEqual(self.hub.signs_msg("p4-b")["l"], [])
+        # Every display: a sign of its own, beside this one's.
+        await ws.send_json({"t": "sign", "style": "quiet", "minutes": 10})
+        await self.until(ws, "signs")
+        self.assertEqual([x["id"] for x in self.hub.signs_msg("p4-b")["l"]], ["quick-quiet"])
+        self.assertEqual(len(self.hub.signs_msg("p4-a")["l"]), 2)
+
+    async def test_older_display_gets_no_here_flag(self):
+        await self.client.put("/api/displays/p4-a", json={"name": "a", "pages": [
+            {"name": "x", "tiles": [{"entity": "tool.signs"}]}]})
+        ws = await self.connect("p4-a", proto=9)
+        self.assertNotIn("sh", await self.until(ws, "layout"))
+
     async def test_ready_made_signs(self):
         await self.client.put("/api/displays/p4-a", json={"name": "Office", "pages": [
             {"name": "x", "tiles": [{"entity": "tool.signs"}]}]})

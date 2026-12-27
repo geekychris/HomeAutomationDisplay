@@ -104,6 +104,6 @@ house's: motion sensors often report illuminance too.
 The same from scripts, with access to the hub's admin side:
 `POST /api/alert`, `/api/play`, `/api/stop`, `/api/timer` (JSON bodies as
 the events), `GET`/`PUT /api/radio`, and
-`PUT /api/displays/<id>/settings` (`{"screen": {...}, "quiet": {...}}`).
+`PUT /api/displays/<id>/settings` (`{"screen": {...}, "quiet": {...}, "glance": {...}}`; glance: [glance.md](glance.md)).
 `scripts/ha-addon.py api POST /api/alert --data alert.json` reaches them
 through Home Assistant's login.

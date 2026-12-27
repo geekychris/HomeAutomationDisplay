@@ -21,6 +21,7 @@
 #include "esp_http_server.h"
 #include "cJSON.h"
 #include "lvgl.h"
+#include "glance.h"
 
 static const char *TAG = "display";
 
@@ -93,6 +94,7 @@ static void tick(lv_timer_t *t)
     if (s_wdt) esp_task_wdt_reset_user(s_wdt);
     brightness();
     web_start();
+    glance_tick();
     static int n;
     if (++n % 10 == 0) {
         static uint32_t last;
@@ -473,6 +475,7 @@ esp_err_t display_start(void)
 
     s_main = lv_screen_active();
     dashboard_build(s_main, open_setup);
+    glance_init(s_main);
     s_setup = lv_obj_create(NULL);
     lv_obj_set_style_pad_all(s_setup, PX(8), 0);
     build_setup(s_setup);
