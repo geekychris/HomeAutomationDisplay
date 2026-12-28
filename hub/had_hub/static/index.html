@@ -431,6 +431,7 @@ function renderScreenSound(d) {
     screen: { ...(d.screen || {}) },
     quiet: d.quiet ? { ...d.quiet } : null,
     glance: { on: false, by: "room", s: 10, idle_min: 2, ...(d.glance || {}) },
+    recent: { on: false, at: 0, n: 0, name: "Recent", ...(d.recent || {}) },
     dirty: false,
   };
   const scr = ss.screen;
@@ -447,7 +448,7 @@ function renderScreenSound(d) {
   const q = ss.quiet || { from: "22:00", to: "07:00", volume: 20 };
   const saveBtn = h("button", { disabled: !ss.dirty, onclick: async () => {
     try {
-      await api("PUT", `/api/displays/${d.id}/settings`, { screen: scr, quiet: ss.quiet, glance: ss.glance });
+      await api("PUT", `/api/displays/${d.id}/settings`, { screen: scr, quiet: ss.quiet, glance: ss.glance, recent: ss.recent });
       delete ssDraft[d.id];
       say("Screen and sound settings saved — the display has them.");
     } catch (err) { say(err.message, true); }
@@ -456,6 +457,11 @@ function renderScreenSound(d) {
   const tooOld = old[0] === 0 && old[1] < 8;
   const g = ss.glance;
   const glanceOld = old[0] === 0 && old[1] < 14;
+  const rc = ss.recent;
+  const pageNames = (d.pages || []).map(p => p.name);
+  const rcAt = Math.min(rc.at, pageNames.length);
+  const rcShown = (d.recent_shown || []).map(nameOf);
+  const rcFull = pageNames.length >= 6 && (old[0] === 0 && old[1] < 15);
   return h("details", { class: "grp", open: ss.dirty || undefined, style: "margin-top:12px" },
     h("summary", {}, h("span", { class: "caret" }, "▶"), h("span", { class: "gname" }, "Screen & sound")),
     tooOld ? h("p", { class: "small muted" }, "Needs firmware 0.8.0 or later on this display.") : null,
@@ -496,6 +502,28 @@ function renderScreenSound(d) {
             .map(([v, t]) => h("option", { value: v, selected: g.idle_min === v }, t))),
         " untouched") : null),
     g.on && glanceOld ? h("p", { class: "small muted" }, "The glance screen needs firmware 0.14.0 or later on this display.") : null,
+    h("div", { class: "opts-row" },
+      h("label", { title: "A page of the tiles people use most on this display, recent use counting more. It changes only while nobody is using the display." },
+        h("input", { type: "checkbox", checked: rc.on || undefined,
+          onchange: e => { rc.on = e.target.checked; changed(); renderEditor(); } }), " Recent page"),
+      rc.on ? h("span", {},
+        " called ", h("input", { value: rc.name, maxlength: 15, style: "width:90px",
+          oninput: e => { rc.name = e.target.value; changed(); } }),
+        ", ", h("select", { onchange: e => { rc.at = Number(e.target.value); changed(); } },
+          h("option", { value: 0, selected: rcAt === 0 || undefined }, "first page"),
+          ...pageNames.map((n, i) => h("option", { value: i + 1, selected: rcAt === i + 1 || undefined },
+            i + 1 === pageNames.length ? `last (after ${n})` : `after ${n}`))),
+        ", ", h("select", { onchange: e => { rc.n = Number(e.target.value); changed(); } },
+          ...[[0, "a screenful of"], [4, "4"], [6, "6"], [8, "8"], [12, "12"]]
+            .map(([v, t]) => h("option", { value: v, selected: rc.n === v || undefined }, t))),
+        " tiles") : null),
+    rc.on ? h("p", { class: "small muted", style: "margin:2px 0 0 22px" },
+      rcShown.length ? `On it now: ${rcShown.join(", ")}. ` : "Nothing on it yet: the lights, switches and other controls people use on this display will show up. ",
+      h("button", { class: "small", title: "Forget what this display has learned", onclick: async () => {
+        try { await api("POST", `/api/displays/${d.id}/recent/forget`); say("The Recent page starts over."); }
+        catch (err) { say(err.message, true); }
+      } }, "Start over")) : null,
+    rc.on && rcFull ? h("p", { class: "small muted" }, "This display already has 6 pages: the Recent page needs firmware 0.15.0 or later, or one page fewer.") : null,
     h("div", { class: "row", style: "margin-top:6px" }, saveBtn));
 }
 

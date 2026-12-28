@@ -1071,7 +1071,7 @@ static void build_page(const hub_layout_t *L)
         tile_scale(false);
         if (!s_nui) {
             s_msg = label(s_grid, &st_small, NULL);
-            lv_label_set_text(s_msg, "Nothing on this page.");
+            lv_label_set_text(s_msg, L->recent[s_page] ? "The tiles you use most on this display\nwill show up here." : "Nothing on this page.");
         }
     }
     snprintf(s_title_txt, sizeof(s_title_txt), "%s",

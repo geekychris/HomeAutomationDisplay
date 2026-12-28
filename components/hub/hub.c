@@ -28,9 +28,9 @@ static const char *TAG = "hub";
 void hub_web_start(void);         // hub_web.c
 void hub_video_hello(char *buf, size_t n);   // video.c: what video this display takes
 
-#define PROTO        10          // 2: graph, gauge, weather and media tiles, wide tiles; 3: calc tiles, alerts;
+#define PROTO        11          // 2: graph, gauge, weather and media tiles, wide tiles; 3: calc tiles, alerts;
                                     // 4: messages; 5: calendars, signs; 6: signs tiles; 7: ready-made signs;
-                                    // 8: to-do lists; 9: video; 10: the glance screen
+                                    // 8: to-do lists; 9: video; 10: the glance screen; 11: a seventh page (Recent)
 #if CONFIG_HAD_LARGE_SCREEN
 #define MAX_MSG      32768          // a long to-do list (80 items) is ~10 KB
 #else
@@ -183,6 +183,7 @@ static void on_layout(const cJSON *m)
     cJSON_ArrayForEach(page, cJSON_GetObjectItem(m, "pages")) {
         if (L->npages >= HUB_MAX_PAGES) break;
         copy_str(L->page[L->npages], HUB_PAGE_NAME_LEN, cJSON_GetObjectItem(page, "n"));
+        L->recent[L->npages] = num_or(cJSON_GetObjectItem(page, "rc"), 0) > 0;
         const cJSON *t;
         cJSON_ArrayForEach(t, cJSON_GetObjectItem(page, "tiles")) {
             if (L->ntiles >= HUB_MAX_TILES) break;

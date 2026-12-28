@@ -15,7 +15,7 @@
 #include "sdkconfig.h"
 
 // Must match the hub (hub/had_hub/entities.py).
-#define HUB_MAX_PAGES      6
+#define HUB_MAX_PAGES      7        // 6 of the display's own and its Recent page (protocol 11)
 #if CONFIG_HAD_LARGE_SCREEN
 #define HUB_MAX_TILES      48       // MAX_TILES_LARGE: the 9" and 7" show 18 a page
 #else
@@ -118,6 +118,7 @@ typedef struct {
     char       msg[112];            // shown when there are no tiles
     uint8_t    npages;
     char       page[HUB_MAX_PAGES][HUB_PAGE_NAME_LEN];
+    bool       recent[HUB_MAX_PAGES];   // the Recent page ("rc"): tiles people use most here
     uint8_t    ntiles;
     hub_tile_t tiles[HUB_MAX_TILES];
     uint8_t    nextra;

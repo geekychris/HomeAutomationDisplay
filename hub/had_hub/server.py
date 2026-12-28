@@ -27,6 +27,7 @@ from aiohttp import WSMsgType, web
 from . import __version__
 from . import entities as E
 from . import glance as G
+from . import recent as R
 from . import calendars as C
 from . import todos as T
 from . import firmware as F
@@ -154,8 +155,9 @@ class Hub:
                  fetch_firmware: bool = False, radio: list[dict] | None = None,
                  messages: M.Messages | None = None, mqtt=None,
                  calendars: C.Calendars | None = None, todos: T.Todos | None = None,
-                 vault: VT.Vault | None = None) -> None:
+                 vault: VT.Vault | None = None, recent: R.Usage | None = None) -> None:
         self.backend = backend
+        self.recent = recent or R.Usage(None)   # what each display uses, for its Recent page
         self.vault = vault                  # the video vault, if one is set (vault.py)
         self._vault_videos: list[dict] = []
         self._vault_error = ""
@@ -283,7 +285,63 @@ class Hub:
                                  for c in p["tiles"])
                      if t and (t["k"] != "speaker" or speaker) and (t["k"] != "video" or video)]
             pages.append({"n": E.clip(p["name"], E.MAX_PAGE_NAME), "tiles": tiles})
+        self._add_recent_page(display_id, pages, proto)
         return pages
+
+    # ------------------------------------------------------------ the Recent page
+
+    RICH = ("graph", "gauge", "weather", "media")
+
+    def _recent_allowed(self, display_id: str) -> list[str]:
+        """The entities a display's Recent page may show: its own, in page order."""
+        seen: dict[str, None] = {}
+        for c in self.registry.tiles(display_id):
+            if not c["entity"].startswith("tool."):
+                seen.setdefault(c["entity"], None)
+        return list(seen)
+
+    def _recent_size(self, display_id: str) -> int:
+        d = self.registry.get(display_id) or {}
+        return R.page_size(self.registry.settings(display_id)["recent"]["n"], E.is_large(d.get("info")))
+
+    def _add_recent_page(self, display_id: str, pages: list[dict], proto: int) -> None:
+        """Put the Recent page in, if it is on and there is room: copies of
+        the display's tiles people use most there ("rc": 1 marks the page)."""
+        cfg = self.registry.settings(display_id)["recent"]
+        if not cfg["on"] or not pages:
+            return
+        if len(pages) >= (E.MAX_PAGES + 1 if proto >= R.MIN_PROTO else E.MAX_PAGES):
+            return
+        d = self.registry.get(display_id) or {}
+        per_page, total = E.tile_limits(d.get("info"))
+        room = min(self._recent_size(display_id), per_page, total - sum(len(p["tiles"]) for p in pages))
+        rich = sum(1 for p in pages for t in p["tiles"] if t.get("k") in self.RICH)
+        first: dict[str, dict] = {}
+        for p in pages:
+            for t in p["tiles"]:
+                first.setdefault(t["e"], t)
+        tiles = []
+        for e in self.recent.shown(display_id):
+            t = first.get(e)
+            if not t or len(tiles) >= room:
+                continue
+            if t.get("k") in self.RICH:
+                if rich >= E.MAX_RICH_TILES:
+                    continue
+                rich += 1
+            tiles.append(dict(t))
+        pages.insert(min(cfg["at"], len(pages)), {"n": E.clip(cfg["name"], E.MAX_PAGE_NAME), "tiles": tiles, "rc": 1})
+
+    def recent_tick(self, now: float | None = None) -> None:
+        """Change displays' Recent pages that are due (recent.py), and save."""
+        for display_id, s in list(self.sessions.items()):
+            if not self.registry.settings(display_id)["recent"]["on"]:
+                continue
+            if self.recent.update(display_id, self._recent_allowed(display_id), self._recent_size(display_id), now):
+                log.info("%s: Recent page now %s", display_id, ", ".join(self.recent.shown(display_id)) or "empty")
+                self.push_layout(display_id)
+                self._admin_displays()
+        self.recent.save()
 
     def layout_msg(self, display_id: str, proto: int = PROTO) -> dict:
         d = self.registry.get(display_id) or {}
@@ -349,9 +407,11 @@ class Hub:
         info = info or (self.registry.get(display_id) or {}).get("info") or {}
         s = self.sessions.get(display_id)
         index: dict[str, int] = {}          # each entity's first tile, as the display counts them
-        flat = [t for p in self._layout_pages(display_id, s.proto if s else G.MIN_PROTO) for t in p["tiles"]]
-        for i, t in enumerate(flat):
-            index.setdefault(t["e"], i)
+        flat = [(t, p.get("rc")) for p in self._layout_pages(display_id, s.proto if s else G.MIN_PROTO)
+                for t in p["tiles"]]
+        for i, (t, rc) in enumerate(flat):       # its own page's tile, not the Recent page's copy
+            if not rc:
+                index.setdefault(t["e"], i)
         return G.message(self.registry.tiles(display_id), self.backend.get,
                          self.registry.settings(display_id)["glance"], info, index)
 
@@ -457,6 +517,10 @@ class Hub:
     async def refresh_forever(self) -> None:
         while True:
             await asyncio.sleep(REFRESH_TICK)
+            try:
+                self.recent_tick()
+            except Exception:
+                log.exception("Recent pages")
             for s in list(self.sessions.values()):
                 try:
                     await self.send_extras(s, only_due=True)
@@ -601,6 +665,7 @@ class Hub:
             if entity_id not in {c["entity"] for c in self.registry.tiles(s.id)}:
                 s.send({"t": "error", "msg": f"{entity_id} is not on this display"})
                 return
+            self.recent.record(s.id, entity_id)
             if isinstance(entity_id, str) and entity_id.startswith(V.DOMAIN + "."):
                 # A video tile: play it here.
                 try:
@@ -1373,10 +1438,18 @@ class Hub:
 
     async def api_display_settings(self, request: web.Request) -> web.Response:
         display_id = request.match_info["display_id"]
+        before = self.registry.settings(display_id)["recent"]
         try:
             out = self.registry.set_settings(display_id, await request.json())
         except ValueError as err:
             return web.json_response({"error": str(err) if isinstance(err, ConfigError) else "send JSON"}, status=400)
+        if out["recent"] != before:
+            # Turned on, moved or resized: fill it now, and send the pages again.
+            if out["recent"]["on"]:
+                self.recent.update(display_id, self._recent_allowed(display_id), self._recent_size(display_id),
+                                   force=True)
+                self.recent.save()
+            self.push_layout(display_id)
         s = self.sessions.get(display_id)
         if s and s.proto >= 3:
             s.send({"t": "scr", **self.screen_msg(display_id)})
@@ -1384,6 +1457,17 @@ class Hub:
             self.send_glance(s)
         self._admin_displays()
         return web.json_response(out)
+
+    async def api_recent_forget(self, request: web.Request) -> web.Response:
+        """Start the display's Recent page over: forget what it learned."""
+        display_id = request.match_info["display_id"]
+        if not self.registry.get(display_id):
+            return web.json_response({"error": "no such display"}, status=404)
+        self.recent.forget(display_id)
+        self.recent.save()
+        self.push_layout(display_id)
+        self._admin_displays()
+        return web.json_response({"ok": True})
 
     async def api_timer(self, request: web.Request) -> web.Response:
         try:
@@ -1806,6 +1890,7 @@ class Hub:
                         "online": bool(s), "since": s.since if s else None,
                         "update": (img.version if (img := self.update_offer(display_id)) else None),
                         **self.registry.settings(display_id),
+                        "recent_shown": self.recent.shown(display_id),
                         "ota": s.ota if s else None})
         return out
 
@@ -2049,6 +2134,7 @@ def make_app(hub: Hub) -> web.Application:
         web.get("/api/radio", hub.api_radio),
         web.put("/api/radio", hub.api_radio_put),
         web.put("/api/displays/{display_id}/settings", hub.api_display_settings),
+        web.post("/api/displays/{display_id}/recent/forget", hub.api_recent_forget),
         web.get("/api/scenes", hub.api_scenes),
         web.post("/api/scenes", hub.api_scene_post),
         web.put("/api/scenes/{scene_id}", hub.api_scene_put),

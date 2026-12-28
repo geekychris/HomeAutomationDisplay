@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.15.0
+
+- **Recent page** ([docs/recent.md](../docs/recent.md)): a page of the
+  tiles people use most on a display, recent use counting more. Each
+  display learns from its own taps and shows only tiles it has. It changes
+  only while nobody is using the display, and keeps its order for at least
+  an hour once full. Turn it on per display in Screen & sound, with its
+  name, where it goes among the pages and how many tiles; Start over
+  forgets what it learned.
+- Firmware 0.15.0 (protocol 11): a seventh page for it, and a note on an
+  empty Recent page.
+
 ## 0.14.0
 
 - **Glance screen** ([docs/glance.md](../docs/glance.md)): a display can

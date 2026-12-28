@@ -30,6 +30,7 @@ from .feeds import Feeds, WithFeeds, parse_symbols
 from .firmware import Firmware
 from .calendars import Calendars
 from .todos import Todos
+from .recent import Usage
 from .messages import Messages
 from .mqtt import MqttBridge, parse_url
 from .registry import Registry
@@ -181,7 +182,8 @@ def main(argv: list[str] | None = None) -> None:
               firmware=firmware, auto_update=auto_update, fetch_firmware=fetch, radio=radio,
               messages=Messages(Path(config).parent / "messages.json"), mqtt=bridge,
               calendars=Calendars(Path(config).parent / "calendars.json"),
-              todos=Todos(Path(config).parent / "todos.json"), vault=vault)
+              todos=Todos(Path(config).parent / "todos.json"), vault=vault,
+              recent=Usage(Path(config).parent / "recent.json"))
     app = make_app(hub)
 
     async def run() -> None:
