@@ -236,15 +236,22 @@ The hub keeps a list of ready-made signs:
 
 To use them:
 
-- **On a display:** a Signs tile's panel lists them. Tap one, then how
-  long: 15 minutes, 30 minutes, 1 hour, 2 hours or until ended. It goes up
-  on every display.
+- **On a display:** a Signs tile's panel lists them. **Put one up on**
+  chooses **Every display** or **This display** (firmware 0.14.0). Tap a
+  sign, then how long: 15 minutes, 30 minutes, 1 hour, 2 hours or until
+  ended.
+
+  ![A display's Signs screen](images/panel-signs.png)
+
 - **From Home Assistant:** give the key instead of the details, for example
   `{"preset": "call", "minutes": 45}`, with the `had_message` event, a
   notify entity or MQTT. Anything else you add overrides the preset, such
   as `"displays"` or `"text"`.
 - **On the admin page:** **Signs** has a button for each one, which fills
-  in the form.
+  in the form. The form's display list sends it to every display or one.
+
+  ![The Signs section of the admin page](images/admin-signs.png)
+
 
 You can change the list on the admin page (**Signs → Ready-made signs**):
 add your own (up to 12), change the wording or style, remove some, or go

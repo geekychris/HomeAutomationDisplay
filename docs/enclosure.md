@@ -8,6 +8,16 @@ A 3D-printed case that hangs the 9" Elecrow CrowPanel Advanced ESP32-P4
 > CAD, but **not yet printed or test-fitted**. Print one and check the fit
 > before printing in a nice filament.
 
+Other mounts, each with its own README, STL files and SolidCraft design:
+
+- [Desk stand for the 9" audio case](../enclosure/crowpanel_p4_9_desk/README.md):
+  five flat parts that clip together, screen tilted back 45°.
+- [Wall mount for the 7" CrowPanel](../enclosure/crowpanel_s3_7_wall/README.md)
+  in Elecrow's acrylic case: a wall plate and a case plate that hook
+  together on a 45° cleat.
+- [Desk stand for the 7" CrowPanel](../enclosure/crowpanel_s3_7_desk/README.md):
+  four flat parts that snap together, screen tilted back 45°.
+
 ## The parts
 
 The case is two printed parts held together by four M3 screws. The screws

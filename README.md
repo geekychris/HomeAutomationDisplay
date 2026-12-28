@@ -21,7 +21,7 @@ flowchart LR
   show its id, so you can tell which panel is which.
 - **Pick tiles in the admin page.** Choose from your Home Assistant
   entities, grouped by device, room, or room then device, with search and type filters, in up
-  to 6 pages of 8. Saving updates the
+  to 6 pages. Saving updates the
   display at once, with no reflashing.
 - **Many entity types.** Lights (dimming), fans (speed), covers (position),
   switches, locks, automations, sirens, scenes, scripts, buttons, sensors
@@ -40,6 +40,9 @@ flowchart LR
   **Timers, alarms and a stopwatch** on every display, and a **calculator**.
   The screen dims when idle and can follow a light sensor or the sun.
   [Sound, speech, radio, timers and the screen](docs/alerts.md).
+- **Glance screen and Recent page.** A dashboard of readings and what is
+  on while nobody is using the display, and a page of the tiles used most
+  on each display. [Glance](docs/glance.md), [Recent](docs/recent.md).
 - **Messages** with severities: a scrollable list tile, and popups that
   stay for a set time or until someone acknowledges them, on any display.
   Send them from Home Assistant (`notify.send_message`, an event), MQTT or
@@ -60,6 +63,12 @@ flowchart LR
 - **No secrets on the displays.** Only the hub talks to Home Assistant.
 - **Try it without hardware or Home Assistant.** The hub has a mock house
   and a virtual display in the browser.
+
+| Glance screen | Recent page | Signs |
+|---|---|---|
+| ![Glance screen](docs/images/panel-glance.png) | ![Recent page](docs/images/panel-recent.png) | ![Signs](docs/images/panel-signs.png) |
+
+All of it is set up in Home Assistant: [Setting up a display](docs/setup.md).
 
 ## Quick start
 
@@ -94,6 +103,9 @@ make hub        # mock house: http://localhost:8390/, virtual display: http://lo
 
 | | |
 |---|---|
+| [docs/setup.md](docs/setup.md) | Setting up a display from Home Assistant, with screenshots: tiles, the glance screen, the Recent page, signs |
+| [docs/glance.md](docs/glance.md) | The glance screen: a dashboard of readings and what is on |
+| [docs/recent.md](docs/recent.md) | The Recent page: the tiles used most on each display |
 | [docs/install.md](docs/install.md) | Installing the hub (add-on, Docker, venv) and the firmware; first-time setup; troubleshooting |
 | [docs/entities.md](docs/entities.md) | Every supported entity type: what it shows, what a tap does, which service it calls |
 | [docs/scenes.md](docs/scenes.md) | Scenes: making them, each display's scene strip, saving from a display |
@@ -109,7 +121,7 @@ make hub        # mock house: http://localhost:8390/, virtual display: http://lo
 | [docs/video.md](docs/video.md) | Video: a library of videos as tiles, playing a URL from Home Assistant events, MQTT or HTTP, and how the hub converts it |
 | [docs/ota.md](docs/ota.md) | Firmware updates over WiFi, rollback, the watchdog and reading crash reports |
 | [docs/protocol.md](docs/protocol.md) | The display ↔ hub messages |
-| [docs/enclosure.md](docs/enclosure.md) | A 3D-printed wall case for the 9" CrowPanel: parts, screws, printing, assembly and mounting |
+| [docs/enclosure.md](docs/enclosure.md) | A 3D-printed wall case for the 9" CrowPanel: parts, screws, printing, assembly and mounting; desk stands for the 9" and 7", and a wall mount for the 7" |
 | [hub/README.md](hub/README.md) | The hub on its own: running, options, tests |
 
 ## Supported entity types at a glance

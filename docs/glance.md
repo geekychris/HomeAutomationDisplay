@@ -5,6 +5,8 @@ with the readings of its sensors and a compact view of what is switched
 on, turning every few seconds. A tap goes to the usual tiles; after a while
 left alone, or with the list button in the tiles' top bar, it comes back.
 
+![The glance screen on a 9" display](images/panel-glance.png)
+
 ```
  Living room, Garage                               1 / 2   18:42
  ┌───────────────────────────────┐ ┌───────────────────────────────┐
@@ -35,6 +37,9 @@ and the card says how many are on.
 
 In the admin page, open a display, then **Screen & sound**, and tick
 **Glance screen**:
+
+![The Glance screen settings in Screen & sound](images/admin-screen-and-sound.png)
+
 
 - **group by**: *room* (one card per Home Assistant area; entities with no
   area go on "Other"; a room's name is dropped from the front of its
