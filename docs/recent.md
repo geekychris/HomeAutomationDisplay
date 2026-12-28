@@ -5,18 +5,15 @@ light, the garage door, the coffee maker, whatever that display is used
 for. Each display learns on its own, from its own taps, and only ever shows
 tiles it already has.
 
-```
- <  Recent  >                    ☰  11:42  ●  ⚙
-┌──────────┐┌──────────┐┌──────────┐┌──────────┐
-│Kitchen  ⏻││2-car door││Pool room ││Driveway ⏻│
-│On        ││Closed    ││Off       ││Off       │
-└──────────┘└──────────┘└──────────┘└──────────┘
-```
+![The Recent page on a 9" display](images/panel-recent.png)
 
 ## Turning it on
 
-In the admin page (the Display Hub in Home Assistant), open the display,
-then **Screen & sound**:
+In the admin page (**Displays** in Home Assistant's sidebar), open the
+display, then **Screen & sound**:
+
+![The Recent page settings in Screen & sound](images/admin-screen-and-sound.png)
+
 
 - **Recent page**: on or off.
 - **called**: its name on the display (up to 15 characters).
@@ -50,6 +47,9 @@ new tile joins at the next such moment while there is room; once the page
 is full, its order changes at most once an hour. A tile taken off the
 display leaves the page at the next quiet moment. The order is saved, so a restart of the
 add-on does not reshuffle it.
+
+So a tile you have just used is not on the page straight away: it appears
+about 2 minutes after the last tap on that display.
 
 Until something has been used the page says so ("The tiles you use most on
 this display will show up here").
